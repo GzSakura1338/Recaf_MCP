@@ -44,26 +44,34 @@ Python MCP 服务  ──HTTP──▶  Recaf 插件（运行在 Recaf 进程内
 |---|---|
 | 70 个工具 | 工作区、类、方法、搜索、xref、重命名、反编译、继承、资源、导出、字节码编辑 |
 | 原生无头 | `recaf --headless --idle`，无需 DISPLAY；无头下 UI 相关工具优雅降级 |
-| 自动拉起 | MCP 服务发现没有窗口时自己启动无头 Recaf（`--auto-start-recaf`） |
-| 空闲回收 | 只保留 Python 常驻：Recaf 用完空闲 N 秒后自动关掉（`--recaf-idle-stop`），下次调用再拉起 |
-| 单实例 | Linux 默认只跑一个 Recaf，`open_recaf_window` 不会开第二个（`--multi-recaf` 解除） |
+| 自动拉起 | MCP 服务发现没有窗口时自己启动无头 Recaf（`--auto-start-recaf`）；没人要求的启动一律无头，不会弹窗 |
+| 空闲回收 | 只保留 Python 常驻：本服务拉起的无头 Recaf 空闲 N 秒后自动关掉（`--recaf-idle-stop`），下次调用再拉起；GUI 窗口留给正在看它的人 |
+| 单实例 | Linux 同时只跑一个 Recaf；Windows 上本服务最多自己开一个，你手动开的窗口不算（`--multi-recaf` 都能解除） |
 | 多窗口 | 一个服务管理多个 Recaf 进程，`<编号>:<jar 名>` 定位，不会改错 jar |
 | 三种接入 | stdio（宿主拉起）/ streamable HTTP（常驻服务）/ 现成的 DSH bundle |
-| 双平台脚本 | Windows PowerShell 与 Linux bash 对等：启动、停止、状态、安装、自检 |
-| 测试齐全 | 70 工具矩阵（110 次调用）、Python 单测、无头冒烟测试、自动拉起测试 |
+| 双平台脚本 | `scripts/windows`（PowerShell）与 `scripts/linux`（bash）对等：安装、启动、停止、状态、端到端自检 |
+| Windows 对齐 | 用 Win32 API 代替 `/proc`、信号和 PowerShell，按监听表扫端口，常驻开销与 Linux 持平（见[运行开销](#运行开销)） |
+| 测试齐全 | 70 工具矩阵（110 次调用）、Python 单测、Linux 与 Windows 的无头冒烟测试 |
 
 ## 环境要求
 
 - **JDK 25**（Recaf 4 与插件编译目标）
-- **Python 3.10+**（`fastmcp>=3.0.2`、`httpx`、`requests`）
+- **Python 3.10+**（`fastmcp>=3.0.2`、`httpx`、`sniffio`）
 - **`recaf.jar`**：仓库已内置 `libs/recaf.jar`（Recaf 4.0.0-alpha，linux-aarch 构建）。
-  其它平台从 [Recaf Releases](https://github.com/Col-E/Recaf/releases) 下载对应 jar 覆盖即可，
-  或用 `RECAF_JAR` 指向别处的 jar。
+  Recaf 的发行包只带一个系统的 JavaFX 本地库，所以 Windows 上要把 Windows 构建放到
+  `libs/recaf-windows.jar`（不入库，在 Windows 上优先于 `libs/recaf.jar`；同理有
+  `recaf-linux.jar` / `recaf-macos.jar`），或用 `RECAF_JAR` 指过去。下载：
+  [Recaf Releases](https://github.com/Col-E/Recaf/releases)。
+
+`sniffio` 比看上去重要：httpcore 每次请求都会尝试 `import sniffio`，失败的导入不会缓存，
+于是每次工具调用都要把 `sys.path` 扫好几遍（Windows 上每次 2.7 ms，装上后 0.7 ms）。
+缺它时服务启动会打警告。
 
 | 场景 | 需要图形界面 | 推荐入口 |
 |---|---|---|
 | Linux 无头（服务器 / 容器 / CI） | 否 | `scripts/linux/install.sh` |
-| Windows / Linux 桌面 GUI | 是 | `gradlew jar` + Recaf 插件目录 |
+| Windows（按需无头，要看时再开 GUI） | 否 | `scripts\windows\install.ps1` |
+| Linux 桌面 GUI | 是 | `gradlew jar` + Recaf 插件目录 |
 | 由 MCP 宿主自己拉起 | 否 | stdio 配置 / `contrib/dsh-bundle` |
 
 ## 快速开始
@@ -90,16 +98,26 @@ Python MCP 服务  ──HTTP──▶  Recaf 插件（运行在 Recaf 进程内
 日志在 `logs/`，pid 在 `.run/`。完整参数、systemd、Docker、排错见
 **[docs/linux-headless.md](docs/linux-headless.md)**。
 
-### B. Windows / 桌面 GUI
+### B. Windows
 
 ```powershell
-# 1) 构建插件（用仓库自带的 libs/recaf.jar，或用 RECAF_JAR 指定）
-.\gradlew.bat jar
-# 2) 复制到 %APPDATA%\Recaf\plugins\ 后启动 Recaf
-# 3) 安装 Python 依赖并启动 MCP 服务
-pip install -r requirements.txt
-.\start_recaf_mcp_http.ps1
+# 0) 把 Windows 版 Recaf 4 放到 libs\recaf-windows.jar
+# 1) 对它编译插件、装进 %APPDATA%\Recaf\plugins、pip 装依赖
+.\scripts\windows\install.ps1
+# 2) 启动 MCP 服务：常驻的只有 Python；工具调用时按需拉起无头 Recaf（不弹窗），
+#    600 秒没有调用就关掉
+.\scripts\windows\start_mcp_http.ps1 start
 ```
+
+```powershell
+.\scripts\windows\start_mcp_http.ps1 status     # 服务状态 + 能看到的每个 Recaf
+.\scripts\windows\start_mcp_http.ps1 stop       # 连同它拉起的无头 Recaf 一起停
+.\scripts\windows\start_recaf_headless.ps1 start -InputJar D:\target.jar   # 常驻的无头 Recaf
+```
+
+`-IdleStop 0` 让 Recaf 一直留着，`-NoAutoStart` 恢复“Recaf 必须先开着”的老行为。
+你自己（用同一个 jar）开的 GUI Recaf 也会加载插件，服务永远不会去关它。
+根目录的 `start_recaf_mcp_http.ps1` 会转发到上面的脚本。日志在 `logs\`，pid 与所有权文件在 `.run\`。
 
 启动成功时 Recaf 日志里会出现：
 
@@ -183,11 +201,11 @@ Linux 上没有显示设备时，一切都走 Recaf 原生无头模式：
 - 插件正常提供 HTTP API；`/instance` 会返回 `headless: true`、`ui_available: false`
 - `fetch_current_class` / `get_selected_text` 依赖编辑器界面，无头下返回
   `ui_available: false` 和说明而不是报错；其余工具全部可用
-- `--auto-start-recaf`：任一工具调用发现没有任何窗口时，自动拉起一个（无显示时自动用无头），
+- `--auto-start-recaf`：任一工具调用发现没有任何窗口时，自动拉起一个（一律无头，除非 `--gui` 强制开窗口），
   失败后 60 秒内不重试
 - `--recaf-idle-stop N`：本服务拉起的 Recaf 在 N 秒没有 Recaf 工具调用后停止，服务退出时也一并停止，
-  所以**常驻的只有 Python 进程**；下次调用会重新拉起（几秒）。只回收本服务启动的进程，
-  你自己用脚本/GUI 开的 Recaf 不会被碰。所有权记在 `recaf-mcp-owned.json`（含 owner pid），
+  所以**常驻的只有 Python 进程**；下次调用会重新拉起（几秒）。只回收本服务启动的无头进程，
+  你自己用脚本/GUI 开的 Recaf、以及 `open_recaf_window` 给你开的 GUI 窗口都不会被碰。所有权记在 `recaf-mcp-owned.json`（含 owner pid），
   宿主重载后新服务能认领上一任留下的 Recaf，但**另一个还活着的服务**拥有的进程不会被抢
 
 细节（参数表、systemd 单元、Dockerfile、端口、排错）见
@@ -204,6 +222,11 @@ python recaf_mcp_server.py --http --multi-recaf   # 或 RECAF_SINGLE=0
 ```
 
 `scripts/linux/start_recaf_headless.sh` 也按单实例设计：检测到 8750–8769 已有插件在应答就拒绝启动。
+
+**Windows 上本服务最多自己开一个 Recaf**（`--single-recaf owned`）：桌面上通常开着一个你手动打开的
+Recaf，它既不能挡住服务，也不能被服务悄悄拿去用。所以它不算数；但服务自己开的窗口还在时，
+`open_recaf_window` 会报错并指向那个窗口——下一个 jar 请用 `open_workspace(window=...)` 装进去，
+不要再堆 JVM。要 Linux 那种严格规则用 `--single-recaf all` / `RECAF_SINGLE=1`。
 
 非单实例模式（或 `--multi-recaf`）下仍是多窗口模型：
 
@@ -241,7 +264,26 @@ python recaf_mcp_server.py --http --multi-recaf   # 或 RECAF_SINGLE=0
 - 想量化某次优化：`python scripts/bench_ab.py <优化前的 checkout> .`（两侧跑同一 harness，直接给出百分比）：
   CPU/调用 **−96.3%**、延迟/调用 **−96.2%**、`list_recaf_windows` **−100%**（约 1.4 万倍）、RSS **−12.8%**；
   真机链路实测 `list_recaf_windows` 33.3 ms → 2.4 ms（−92.7%）、`get_workspace_info` 26.3 ms → 4.8 ms（−81.7%）
-- 可复现：`python scripts/bench_python_overhead.py`（假插件只答 `/instance`、`/health`、`/class-info`，量每调用 CPU / 内存 / 连接数 / 空闲 CPU）。
+- 可复现：`python scripts/bench_python_overhead.py`（假插件只答 `/instance`、`/health`、`/class-info`，量每调用 CPU / 内存 / 连接数、窗口关闭后下一次调用的代价、空闲 CPU）。
+
+### Windows
+
+同一套 harness 在 Windows 11（Python 3.15，本机回环）上的数字。Windows 需要单独处理：
+Linux 从 `/proc` 和信号拿到的东西，在 Windows 上原来要起一个 PowerShell 或 `taskkill` 进程；
+连一个没人监听的本机端口，Windows 要 SYN 重试约 2 秒才报拒绝。
+
+| 指标 | 优化前 | 优化后 | 原因 |
+|---|---|---|---|
+| 单次工具调用 CPU | 2.73 ms | ~0.75 ms | 缺 `sniffio`：httpcore 每次请求都重试 `import sniffio`，每次都重扫 `sys.path` |
+| 一次冷扫描 | 271 ms | 8 ms | 先读 TCP 监听表（`GetExtendedTcpTable`，约 0.5 ms），没人监听的端口不再白等 |
+| 窗口关掉后的下一次调用 | 2322 ms | 526 ms | 本机连接预算 0.5 s，超时即失效缓存、重新发现 |
+| 读进程命令行 | ~1 s（PowerShell + WMI） | 0.3 ms | `NtQueryInformationProcess` |
+| 判断进程存活 / 结束进程 | `os.kill(pid, 0)` 实际发的是 CTRL_C_EVENT | `WaitForSingleObject` / `TerminateProcess` | 存活判断正确，成败如实返回 |
+| 空闲 CPU | 0% | 0% | 不变：看门狗等事件 |
+
+端到端（`scripts\windows\smoke_test.ps1`）：什么都没开时，一次工具调用约 6 秒拉起无头 Recaf 并打开 jar；
+这个 Recaf 占约 580 MB（GUI 窗口是它的好几倍）；空闲到期后只剩 Python 服务
+（装着 fastmcp/uvicorn，工作集约 110 MB；上面的 harness 只量客户端部分）。
 
 ## 配置参考
 
@@ -252,15 +294,15 @@ python recaf_mcp_server.py --http --multi-recaf   # 或 RECAF_SINGLE=0
 | `--http` | 关 | 用 streamable HTTP 提供 MCP；不加则走 stdio |
 | `--host` / `--port` | `127.0.0.1` / `8751` | MCP 监听地址与端口（非本机监听无鉴权，见[安全](#安全)） |
 | `--recaf-host` / `--recaf-port` | `127.0.0.1` / `8750` | 插件地址与扫描起点（扫描 20 个端口） |
-| `--recaf-jar` | `$RECAF_JAR`、`libs/recaf.jar` | `open_recaf_window` / 自动拉起用的 recaf.jar |
-| `--headless` / `--gui` | 自动 | 新进程用无头还是 GUI；默认 Linux 无 `DISPLAY` 时无头 |
+| `--recaf-jar` | `$RECAF_JAR`、`libs/recaf-<系统>.jar`、`libs/recaf.jar` | `open_recaf_window` / 自动拉起用的 recaf.jar；开 GUI 时跳过没有本系统 JavaFX 本地库的 jar |
+| `--headless` / `--gui` | 自动 | 新进程用无头还是 GUI；默认 Linux 无 `DISPLAY` 时无头，自动拉起一律无头 |
 | `--recaf-plugins-dir` | `$RECAF_PLUGIN_DIR`、`build/libs` | 传给无头 Recaf 的 `-r` |
 | `--recaf-data-dir` | `$RECAF_DATA_DIR` | 传给无头 Recaf 的 `-d` |
 | `--java` / `--java-args` | `$RECAF_JAVA` / `$RECAF_JAVA_ARGS` | java 路径与额外 JVM 参数 |
 | `--auto-start-recaf` | 关 | 没有窗口时自动拉起（`--no-auto-start-recaf` 可强制关闭） |
 | `--auto-start-wait` | `90` | 自动拉起时等插件就绪的秒数 |
-| `--single-recaf` / `--multi-recaf` | Linux 单实例 | 是否允许同时多个 Recaf；默认 Linux 单实例 |
-| `--recaf-idle-stop` | `0`（不回收） | 本服务启动的 Recaf 空闲这么多秒后停止，只留 Python 常驻；`0` 表示一直保留 |
+| `--single-recaf [all\|owned]` / `--multi-recaf` | Linux `all`，Windows `owned` | `all`：绝不开第二个；`owned`：本服务最多自己开一个，手动开的窗口不算 |
+| `--recaf-idle-stop` | `0`（不回收） | 本服务启动的无头 Recaf 空闲这么多秒后停止，只留 Python 常驻；`0` 表示一直保留 |
 | `--recaf-launch-log` | `$RECAF_LAUNCH_LOG` | 把新进程输出追加到文件（调试无头启动很有用） |
 
 ### 环境变量
@@ -274,8 +316,9 @@ python recaf_mcp_server.py --http --multi-recaf   # 或 RECAF_SINGLE=0
 | `RECAF_HOST` / `RECAF_PORT` | MCP 服务看到的插件地址 / 起始端口 |
 | `RECAF_HEADLESS`、`RECAF_AUTO_START`、`RECAF_AUTO_START_WAIT` | 无头与自动拉起开关 |
 | `RECAF_IDLE_STOP` | 空闲回收秒数（等价 `--recaf-idle-stop`） |
-| `RECAF_SINGLE` | `1`/`0` 覆盖单实例默认值 |
-| `RECAF_MCP_HTTP_HOST` / `RECAF_MCP_HTTP_PORT` | Linux 脚本里 MCP 服务的监听地址 / 端口 |
+| `RECAF_SINGLE` | `1`/`all`、`owned`、`0`/`off` 覆盖单实例默认值 |
+| `RECAF_MCP_STATE_FILE` | 所有权文件（默认 `$XDG_RUNTIME_DIR` 或临时目录下的 `recaf-mcp-owned.json`；Windows 脚本用 `.run\recaf-mcp-owned.json`） |
+| `RECAF_MCP_HTTP_HOST` / `RECAF_MCP_HTTP_PORT` | Linux / Windows 脚本里 MCP 服务的监听地址 / 端口 |
 
 ### 端口
 
@@ -301,6 +344,9 @@ curl http://127.0.0.1:8750/instance    # pid / 端口 / 工作区 / headless 标
 | `./scripts/linux/smoke_autostart.sh` | 零窗口 → 首次工具调用自动拉起 Recaf 并打开工作区 |
 | `./scripts/linux/smoke_idle_stop.sh` | 只保留 Python：按需拉起、空闲回收、再次拉起、退出时清理 |
 | `.venv/bin/python scripts/mcp_tool_matrix.py --jar <jar>` | **全量矩阵**：stdio 起服务，逐个调用 70 个工具（110 次调用），逐行 PASS/FAIL |
+| `python -m unittest discover -s mcp-server/tests` | 只跑单元测试（两个平台都能跑；Windows 上覆盖 Win32 分支） |
+| `.\scripts\windows\smoke_test.ps1` | Windows 端到端（独立端口）：按需无头拉起、MCP 工具、空闲回收、再次拉起、服务被杀后的接管、干净退出 |
+| `python scripts/mcp_call.py <工具> key=value ...` | 在命令行调用单个工具（`--url` 指向别的服务） |
 
 矩阵示例（`Nyx.jar`，75 MB Fabric mod）：
 
@@ -326,6 +372,9 @@ all 70 tools behaved as expected
 | 现象 | 处理 |
 |---|---|
 | `Missing recaf.jar` | 仓库已带 `libs/recaf.jar`；换平台时用 `RECAF_JAR` 指过去 |
+| `has no windows JavaFX natives` | 这个 jar 是别的系统的构建（比如仓库里的 linux-aarch 版）；把 Windows 版放到 `libs\recaf-windows.jar` |
+| Windows 上每次工具调用都慢（CPU 2–3 ms） | `pip install -r requirements.txt`（缺 `sniffio` 时服务启动会警告） |
+| Windows 上 `stop` 后还剩 Recaf | 只有 `scripts\windows\start_mcp_http.ps1` 启动的服务会把它拉起的 Recaf 记进 `.run\recaf-mcp-owned.json`；剩下的会被下一个服务接管，空闲到期后回收 |
 | `plugin did not answer within 90s` | 看 `logs/recaf-headless.log`；常见是堆内存不足（`--jvm-args -Xmx4g`）或 jar 架构不对 |
 | 工具报 `no Recaf window found` | Recaf 未启动或插件未加载；`curl 127.0.0.1:8750/health` 应为 `ok`，或加 `--auto-start-recaf` |
 | `current-class` 返回 `ui_available: false` | 正常：无头模式没有 UI，请显式传 `class_name` |
@@ -347,17 +396,19 @@ python recaf_mcp_server.py --http --host 0.0.0.0   # ⚠️ 暴露到网络
 ```text
 .
 ├── src/                      # Java 插件（HTTP 路由 + ASM 字节码编辑）
-├── mcp-server/               # Python MCP 服务（工具定义 + 窗口发现）
+├── mcp-server/               # Python MCP 服务（工具定义 + 窗口发现；Windows 用 win32.py）
 ├── scripts/
 │   ├── linux/                # 无头启动 / 安装 / 冒烟 / 自检脚本
-│   ├── mcp_tool_matrix.py    # 全量工具矩阵（70 工具 / 109 次调用）
+│   ├── windows/              # PowerShell 对等版：安装、启停 / 状态、冒烟测试
+│   ├── mcp_tool_matrix.py    # 全量工具矩阵（70 工具 / 110 次调用）
+│   ├── mcp_call.py           # 命令行调用单个工具
 │   ├── bench_python_overhead.py  # 常驻开销基准（CPU / 内存 / 连接数）
 │   └── bench_ab.py             # 两次 checkout 的 A/B 对比（百分比）
 ├── contrib/
 │   ├── dsh-bundle/           # DSH 配置型 bundle（stdio + 自动拉起）
 │   └── systemd/              # systemd 用户单元模板
 ├── docs/linux-headless.md    # 无头运行完整指南
-├── libs/recaf.jar            # 固定版本的构建依赖
+├── libs/recaf.jar            # 固定版本的构建依赖（libs/recaf-<系统>.jar：本地、不入库）
 ├── recaf_mcp_server.py       # MCP 服务入口
 ├── requirements.txt
 ├── gradlew / build.gradle.kts
