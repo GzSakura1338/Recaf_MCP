@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -51,6 +52,9 @@ public class McpHttpServer {
     private HttpServer underlying;
     private ScheduledExecutorService watchdog;
     private int failedProbes;
+    private final Object trimLock = new Object();
+    private volatile int idleGcSeconds;
+    private ScheduledFuture<?> pendingTrim;
 
     public McpHttpServer(String host, int port) {
         this.host = host;
@@ -67,6 +71,28 @@ public class McpHttpServer {
 
     public void post(String path, Handler handler) {
         postRoutes.put(normalize(path), handler);
+    }
+
+    /**
+     * Run one full GC this many seconds after the last request (0 = never). A burst of
+     * tool calls leaves the heap at its peak; with the free-ratio flags the launcher
+     * passes, this hands the garbage back to the OS once the burst is over.
+     */
+    public void setIdleGcSeconds(int seconds) {
+        idleGcSeconds = Math.max(0, seconds);
+    }
+
+    private void scheduleTrim(String path) {
+        // Liveness probes (this watchdog, window discovery) are not work.
+        if (idleGcSeconds <= 0 || path.equals("/health") || path.equals("/instance")) return;
+        synchronized (trimLock) {
+            ScheduledExecutorService timer = watchdog;
+            if (timer == null) return;
+            if (pendingTrim != null) pendingTrim.cancel(false);
+            pendingTrim = timer.schedule(() -> {
+                if (workers.getActiveCount() == 0) System.gc();
+            }, idleGcSeconds, TimeUnit.SECONDS);
+        }
     }
 
     public synchronized void start(int portSpan, Set<Integer> reservedPorts) throws IOException {
@@ -225,6 +251,7 @@ public class McpHttpServer {
             }
         } finally {
             exchange.close();
+            scheduleTrim(path);
         }
     }
 
