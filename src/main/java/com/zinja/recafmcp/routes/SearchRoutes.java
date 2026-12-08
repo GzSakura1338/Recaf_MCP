@@ -3,6 +3,7 @@ package com.zinja.recafmcp.routes;
 import com.google.gson.JsonObject;
 import com.zinja.recafmcp.http.JsonResponses;
 import com.zinja.recafmcp.http.McpHttpServer;
+import com.zinja.recafmcp.http.Page;
 import software.coley.recaf.info.ClassInfo;
 import software.coley.recaf.info.JvmClassInfo;
 import software.coley.recaf.info.member.FieldMember;
@@ -12,7 +13,6 @@ import software.coley.recaf.services.search.SearchService;
 import software.coley.recaf.services.workspace.WorkspaceManager;
 import software.coley.recaf.workspace.model.Workspace;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -35,7 +35,7 @@ public class SearchRoutes {
             }
 
             Matcher matcher = Matcher.of(req.query("pattern", ""), req.queryBool("regex", false), req.queryBool("case_sensitive", true));
-            List<String> names = ws.jvmClassesStream()
+            List<String> names = ws.jvmClassesStream(false)
                     .map(ClassPathNode::getValue)
                     .map(ClassInfo::getName)
                     .map(name -> name.replace('/', '.'))
@@ -61,26 +61,25 @@ public class SearchRoutes {
 
             Matcher matcher = Matcher.of(req.query("pattern", ""), req.queryBool("regex", false), req.queryBool("case_sensitive", true));
             String kind = req.query("kind", "any");
-            List<JsonObject> hits = new ArrayList<>();
+            Page page = Page.of(req);
 
-            ws.jvmClassesStream().forEach(node -> {
+            ws.jvmClassesStream(false).forEach(node -> {
                 JvmClassInfo cls = (JvmClassInfo) node.getValue();
                 if (kind.equals("any") || kind.equals("method")) {
                     for (MethodMember method : cls.getMethods()) {
                         if (matcher.matches(method.getName()))
-                            hits.add(memberHit("method", cls, method.getName(), method.getDescriptor()));
+                            page.add(() -> memberHit("method", cls, method.getName(), method.getDescriptor()));
                     }
                 }
                 if (kind.equals("any") || kind.equals("field")) {
                     for (FieldMember field : cls.getFields()) {
                         if (matcher.matches(field.getName()))
-                            hits.add(memberHit("field", cls, field.getName(), field.getDescriptor()));
+                            page.add(() -> memberHit("field", cls, field.getName(), field.getDescriptor()));
                     }
                 }
             });
 
-            JsonObject out = JsonResponses.paginated(hits, "members", req.queryInt("offset", 0), req.queryInt("limit", 0), hit -> hit);
-            res.json(out);
+            res.json(page.envelope("members"));
         });
 
         server.get("/search/strings", (req, res) -> {
@@ -91,9 +90,9 @@ public class SearchRoutes {
             }
 
             Matcher matcher = Matcher.of(req.query("pattern", ""), req.queryBool("regex", false), req.queryBool("case_sensitive", true));
-            List<JsonObject> hits = SearchBytecodeSupport.searchStrings(ws, matcher::matches);
-            JsonObject out = JsonResponses.paginated(hits, "hits", req.queryInt("offset", 0), req.queryInt("limit", 0), hit -> hit);
-            res.json(out);
+            Page page = Page.of(req);
+            SearchBytecodeSupport.searchStrings(ws, matcher::matches, page);
+            res.json(page.envelope("hits"));
         });
 
         server.get("/search/numbers", (req, res) -> {
@@ -109,9 +108,9 @@ public class SearchRoutes {
                 return;
             }
 
-            List<JsonObject> hits = SearchBytecodeSupport.searchNumbers(ws, value);
-            JsonObject out = JsonResponses.paginated(hits, "hits", req.queryInt("offset", 0), req.queryInt("limit", 0), hit -> hit);
-            res.json(out);
+            Page page = Page.of(req);
+            SearchBytecodeSupport.searchNumbers(ws, value, page);
+            res.json(page.envelope("hits"));
         });
 
         server.get("/search/instructions", (req, res) -> {
@@ -121,13 +120,14 @@ public class SearchRoutes {
                 return;
             }
 
-            List<JsonObject> hits = SearchBytecodeSupport.searchInstructions(
+            Page page = Page.of(req);
+            SearchBytecodeSupport.searchInstructions(
                     ws,
                     req.query("opcode", ""),
                     req.query("operand", ""),
-                    req.query("class_filter", ""));
-            JsonObject out = JsonResponses.paginated(hits, "hits", req.queryInt("offset", 0), req.queryInt("limit", 0), hit -> hit);
-            res.json(out);
+                    req.query("class_filter", ""),
+                    page);
+            res.json(page.envelope("hits"));
         });
     }
 

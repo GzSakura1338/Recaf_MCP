@@ -14,4 +14,7 @@ __pycache__/
 logs/
 *.log
 
+# Local Recaf builds for this OS (libs/recaf-windows.jar, ...); libs/recaf.jar is the pinned one.
+libs/recaf-*.jar
+
 !.gitkeep

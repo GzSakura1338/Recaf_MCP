@@ -8,6 +8,7 @@ adopt processes after a host reload, and the exit/signal cleanup.
 """
 
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -40,6 +41,12 @@ class IdleStopTest(unittest.TestCase):
         patcher = mock.patch.dict("os.environ", {"RECAF_MCP_STATE_FILE": str(self.state)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The fake pids here may belong to real processes on this machine: no test
+        # (nor the watchdog thread a test starts) may really terminate them.
+        self.real_terminate = windows._terminate_pid
+        guard = mock.patch.object(windows, "_terminate_pid", return_value=True)
+        guard.start()
+        self.addCleanup(guard.stop)
 
         windows._owned_windows.clear()
         windows._owned_procs.clear()
@@ -138,12 +145,34 @@ class IdleStopTest(unittest.TestCase):
         gui = ["/usr/bin/java", "-jar", "/opt/recaf/recaf.jar"]
         foreign = ["/usr/bin/java", "-jar", "/opt/recaf/recaf.jar", "--headless", "--idle",
                    "-r", "/somewhere/else"]
-        with mock.patch.object(windows, "_proc_command_line", return_value=ours):
+        with mock.patch.object(windows, "_command_line_of", return_value=ours):
             self.assertTrue(windows._looks_like_our_recaf(1))
-        with mock.patch.object(windows, "_proc_command_line", return_value=gui):
+        with mock.patch.object(windows, "_command_line_of", return_value=gui):
             self.assertFalse(windows._looks_like_our_recaf(2))
-        with mock.patch.object(windows, "_proc_command_line", return_value=foreign):
+        with mock.patch.object(windows, "_command_line_of", return_value=foreign):
             self.assertFalse(windows._looks_like_our_recaf(3))
+
+    def test_looks_like_our_recaf_accepts_windows_paths_and_release_names(self):
+        windows.configure_launch(plugins=r"D:\Recaf_MCP\build\libs")
+        self.addCleanup(windows.configure_launch, None, None, None, None, None, [], None, None, None, None)
+        ours = [r"C:\jdk\bin\javaw.exe", "-jar", r"D:\Recaf_MCP\libs\recaf-4x-alpha-win-86-x64.jar",
+                "--headless", "--idle", "-r", r"D:\Recaf_MCP\build\libs"]
+        other_jar = [r"C:\jdk\bin\javaw.exe", "-jar", r"D:\x\client.jar", "--headless", "--idle",
+                     "-r", r"D:\Recaf_MCP\build\libs"]
+        with mock.patch.object(windows, "_command_line_of", return_value=ours):
+            self.assertTrue(windows._looks_like_our_recaf(1))
+        with mock.patch.object(windows, "_command_line_of", return_value=other_jar):
+            self.assertFalse(windows._looks_like_our_recaf(2))
+
+    def test_gui_windows_are_never_recycled(self):
+        windows.idle_stop_seconds = 30
+        gui = dict(WINDOW, pid=7777, headless=False, label="2:client.jar")
+        windows._remember_owned(gui)
+        self.assertNotIn(7777, windows.owned_windows())
+        self.assertIn(7777, windows._started_pids)
+        windows._remember_owned(dict(gui, pid=7778), headless_mode=True)
+        self.assertIn(7778, windows.owned_windows())
+        windows._started_pids.difference_update({7777, 7778})
 
     def test_state_file_names_its_owner(self):
         windows._remember_owned(WINDOW)
@@ -152,14 +181,30 @@ class IdleStopTest(unittest.TestCase):
     def test_a_live_owner_blocks_adoption(self):
         # A second server (script, test, another host) must not steal and then
         # stop Recaf that the first server is still using.
-        self.state.write_text(json.dumps({"owner": 1, "pids": [
+        owner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(owner.wait)
+        self.addCleanup(owner.kill)
+        self.state.write_text(json.dumps({"owner": owner.pid, "pids": [
             {"pid": 4321, "label": "1:(no workspace)"},
         ]}))
         with mock.patch.object(windows, "_looks_like_our_recaf", return_value=True):
             adopted = windows.adopt_previous_windows()
         self.assertEqual(adopted, [])
         self.assertEqual(windows.owned_windows(), {})
-        self.assertEqual(json.loads(self.state.read_text())["owner"], 1)  # untouched
+        self.assertEqual(json.loads(self.state.read_text())["owner"], owner.pid)  # untouched
+
+    def test_pid_alive_tells_running_from_exited(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            self.assertTrue(windows._pid_alive(child.pid))
+            self.assertTrue(self.real_terminate(child.pid, wait=5.0))
+            child.wait(timeout=5)
+            self.assertFalse(windows._pid_alive(child.pid))
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+        self.assertFalse(windows._pid_alive(0))
 
     def test_a_dead_owner_still_allows_adoption(self):
         self.state.write_text(json.dumps({"owner": 999_999_999, "pids": [

@@ -28,6 +28,7 @@ METRICS = [
     (("list_windows", "wall_ms_per_call"), "list_recaf_windows (ms)"),
     (("list_windows", "cpu_ms_per_call"), "list_recaf_windows CPU (ms)"),
     (("list_windows", "cold_scan_ms"), "one cold port scan (ms)"),
+    (("stale_window", "next_call_ms"), "call after a window closed (ms)"),
     (("rss_mb",), "resident memory RSS (MB)"),
     (("idle", "cpu_percent"), "idle CPU (%)"),
 ]

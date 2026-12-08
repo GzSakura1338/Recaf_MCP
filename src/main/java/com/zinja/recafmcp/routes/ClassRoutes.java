@@ -6,7 +6,6 @@ import com.zinja.recafmcp.http.JsonResponses;
 import com.zinja.recafmcp.http.McpHttpServer;
 import org.objectweb.asm.util.Textifier;
 import org.objectweb.asm.util.TraceClassVisitor;
-import software.coley.recaf.info.ClassInfo;
 import software.coley.recaf.info.InnerClassInfo;
 import software.coley.recaf.info.JvmClassInfo;
 import software.coley.recaf.info.annotation.AnnotationInfo;
@@ -40,10 +39,10 @@ public class ClassRoutes {
             int offset = req.queryInt("offset", 0);
             int limit = req.queryInt("limit", 0);
 
-            List<String> names = ws.jvmClassesStream()
-                    .map(ClassPathNode::getValue)
-                    .map(ClassInfo::getName)
+            List<String> names = RouteSupport.primaryBundles(ws.getPrimaryResource())
+                    .flatMap(bundle -> bundle.keySet().stream())
                     .map(n -> n.replace('/', '.'))
+                    .distinct()
                     .sorted()
                     .collect(Collectors.toList());
 

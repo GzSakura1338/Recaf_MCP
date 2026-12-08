@@ -37,6 +37,21 @@ logger.propagate = False
 _http: Optional[httpx.AsyncClient] = None
 _http_loop: Any = None
 HTTP_LIMITS = httpx.Limits(max_connections=8, max_keepalive_connections=4)
+# A listening loopback port accepts in microseconds even while Recaf is busy (the
+# kernel completes the handshake). A closed one is refused at once on Linux but
+# only after ~2s of SYN retries on Windows, so a window that went away would stall
+# the next call; a short connect budget turns that into a quick rediscovery.
+LOCAL_CONNECT_TIMEOUT = 0.5
+_budgets: Dict[tuple, Any] = {}
+
+
+def _budget(timeout: int) -> Any:
+    key = (timeout, windows.host)
+    budget = _budgets.get(key)
+    if budget is None:
+        budget = httpx.Timeout(timeout, connect=LOCAL_CONNECT_TIMEOUT) if windows.is_local_host() else timeout
+        _budgets[key] = budget
+    return budget
 
 
 def _http_client() -> httpx.AsyncClient:
@@ -113,7 +128,7 @@ async def _request(method: str, endpoint: str, timeout: int, **kwargs) -> Union[
 
         url = f"{base}/{endpoint.lstrip('/')}"
         try:
-            resp = await _http_client().request(method, url, timeout=timeout, **kwargs)
+            resp = await _http_client().request(method, url, timeout=_budget(timeout), **kwargs)
             resp.raise_for_status()
             try:
                 return resp.json()

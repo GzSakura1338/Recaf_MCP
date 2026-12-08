@@ -37,6 +37,7 @@ public class RecafMcpPlugin implements Plugin {
     private static final Logger LOG = Logger.getLogger(RecafMcpPlugin.class.getName());
     private static final String DEFAULT_HOST = "127.0.0.1";
     private static final int DEFAULT_PORT = 8750;
+    private static final int DEFAULT_IDLE_GC_SECONDS = 30;
     private static final int PORT_SPAN = 20;
     private static final Set<Integer> RESERVED_PORTS = Set.of(8751);
 
@@ -83,6 +84,7 @@ public class RecafMcpPlugin implements Plugin {
         UiState uiState = new UiState(dockingManager, launchArguments);
 
         server = new McpHttpServer(host, port);
+        server.setIdleGcSeconds(intSetting("recaf.mcp.idle-gc", "RECAF_MCP_IDLE_GC", DEFAULT_IDLE_GC_SECONDS));
         server.get("/health", (req, res) -> res.text("ok"));
 
         new WorkspaceRoutes(workspaceManager, resourceImporter, uiState).register(server);

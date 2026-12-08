@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = [ "fastmcp>=3.0.2", "httpx" ]
+# dependencies = [ "fastmcp>=3.0.2", "httpx", "sniffio>=1.3" ]
 # ///
 
 """
@@ -26,15 +26,16 @@ See docs/linux-headless.md.
 
 An MCP host can also let this server start Recaf itself: with --auto-start-recaf
 (or RECAF_AUTO_START=1) the first tool call that finds no window launches one
-("--headless --idle" when there is no display) and then runs. That is how DSH
+("--headless --idle" unless --gui is given) and then runs. That is how DSH
 brings the whole chain up from a single stdio MCP entry.
 
 With --recaf-idle-stop N (or RECAF_IDLE_STOP=N) those processes are stopped again
 after N seconds without a Recaf tool call, and when this server exits, so a host
 session only keeps the Python process resident.
 
-On Linux at most one Recaf runs at a time (--multi-recaf lifts that): a second
-instance only costs memory, and open_recaf_window reports an error instead.
+On Linux at most one Recaf runs at a time, and on Windows this server starts at most
+one of its own (--multi-recaf lifts both): a second instance only costs memory, and
+open_recaf_window reports an error instead.
 """
 
 import argparse
@@ -46,7 +47,7 @@ import shlex
 import signal
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Optional
 from fastmcp import FastMCP
 from pydantic import Field
 from src.banner import recaf_mcp_server_banner
@@ -64,8 +65,10 @@ INSTRUCTIONS = (
     "A window can run headless (Recaf started with --headless, e.g. on Linux without a display): "
     "it has no editor UI, so fetch_current_class and get_selected_text answer with "
     "ui_available=false; pass class names explicitly to the other tools there. "
-    "When the server runs with an idle timeout, Recaf processes it started are stopped again after "
-    "that many idle seconds; the next tool call starts a fresh one."
+    "When the server runs with an idle timeout, headless Recaf processes it started are stopped "
+    "again after that many idle seconds; the next tool call starts a fresh one. "
+    "To keep memory low, open extra windows with open_recaf_window(headless=true) unless the "
+    "user wants to look at them."
 )
 
 mcp = FastMCP("Recaf MCP Plugin Reverse Engineering Server", instructions=INSTRUCTIONS)
@@ -149,18 +152,24 @@ async def switch_recaf_window(window: str) -> dict:
 
 
 @mcp.tool()
-async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60) -> dict:
+async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60,
+                            headless: Optional[bool] = None) -> dict:
     """
     Start a new Recaf window (a separate Recaf process) and optionally open a jar in it.
 
     Returns the new window as '<number>:<jar name>'; pass that as `window` to the other tools.
     The default window is not changed. Waits up to `wait_seconds` for Recaf to finish loading.
 
+    headless=true starts Recaf without a UI: it needs far less memory and is stopped again when
+    idle, so prefer it whenever nobody has to look at the window. headless=false opens a visible
+    window (not recycled while idle). Omitted: the server's --headless/--gui setting decides.
+
     On Linux the server runs in single-Recaf mode by default: with a window already running
-    this returns an error instead of spawning a second instance (start the server with
-    --multi-recaf to allow several).
+    this returns an error instead of spawning a second instance. On Windows it starts at most
+    one window of its own (windows opened by hand do not count); load further jars into that
+    window with open_workspace. Start the server with --multi-recaf to allow several.
     """
-    return await tools.workspace_tools.open_recaf_window(jar_path, wait_seconds)
+    return await tools.workspace_tools.open_recaf_window(jar_path, wait_seconds, headless)
 
 
 # =============================================================================
@@ -910,8 +919,9 @@ def main():
     parser.add_argument(
         "--headless",
         help="Start Recaf with its native headless mode ('--headless --idle': no display needed) "
-             "when open_recaf_window has to launch a new process. Default: auto — headless on "
-             "Linux when DISPLAY is unset, otherwise a normal GUI start.",
+             "when open_recaf_window has to launch a new process. Default: auto — auto-start is "
+             "always headless; open_recaf_window is headless on Linux when DISPLAY is unset, "
+             "otherwise a GUI start (its headless argument overrides both).",
         dest="headless",
         action="store_true",
         default=None,
@@ -945,9 +955,18 @@ def main():
     parser.add_argument(
         "--java-args",
         help="Extra JVM arguments for new Recaf processes, e.g. '-Xmx4g -Dfile.encoding=UTF-8'. "
-             "Default: $RECAF_JAVA_ARGS.",
+             "Default: $RECAF_JAVA_ARGS. They come after the lean defaults and replace any of "
+             "them with the same name.",
         default=None,
         type=str,
+    )
+    parser.add_argument(
+        "--no-lean-jvm",
+        help="Do not add the low-memory JVM defaults (free heap returned to the OS after a GC, compact "
+             "object headers, string deduplication) to new Recaf processes. Also RECAF_LEAN_JVM=0.",
+        dest="lean_jvm",
+        action="store_false",
+        default=None,
     )
     parser.add_argument(
         "--recaf-launch-log",
@@ -979,17 +998,22 @@ def main():
     )
     parser.add_argument(
         "--single-recaf",
-        help="Run at most one Recaf at a time: open_recaf_window refuses to start a second "
-             "instance. Default: on for Linux, off elsewhere; $RECAF_SINGLE overrides.",
+        help="Limit how many Recaf processes run. 'all' (the bare flag): never a second instance; "
+             "'owned': this server starts at most one, windows the user opened do not count. "
+             "Default: all on Linux, owned on Windows, off elsewhere; $RECAF_SINGLE "
+             "(1/0/all/owned) overrides.",
         dest="single_recaf",
-        action="store_true",
+        nargs="?",
+        const="all",
+        choices=["all", "owned"],
         default=None,
     )
     parser.add_argument(
         "--multi-recaf",
-        help="Allow several Recaf instances again (Linux default is single).",
+        help="Allow several Recaf instances again.",
         dest="single_recaf",
-        action="store_false",
+        action="store_const",
+        const="off",
     )
     parser.add_argument(
         "--recaf-idle-stop",
@@ -1014,7 +1038,12 @@ def main():
         idle_stop = int(os.environ.get("RECAF_IDLE_STOP") or 0)
     single = args.single_recaf
     if single is None:
-        single = _env_bool("RECAF_SINGLE")
+        single = os.environ.get("RECAF_SINGLE", "").strip() or None
+
+    try:
+        windows.configure_launch(single=single)
+    except ValueError as e:
+        parser.error(str(e))
 
     config.set_recaf_host(args.recaf_host)
     config.set_recaf_port(args.recaf_port)
@@ -1032,7 +1061,8 @@ def main():
         auto=auto_start,
         auto_wait=auto_wait,
         idle_stop=idle_stop,
-        single=single,
+        lean=args.lean_jvm if args.lean_jvm is not None
+        else os.environ.get("RECAF_LEAN_JVM", "1").strip().lower() not in {"0", "false", "no", "off"},
     )
 
     if args.host not in ("127.0.0.1", "localhost", "::1"):
@@ -1054,19 +1084,29 @@ def main():
             args.recaf_port,
         )
 
+    try:
+        import sniffio  # noqa: F401
+    except ImportError:
+        logger.warning("sniffio is not installed: httpcore retries 'import sniffio' on every request, "
+                       "which costs ~2ms of CPU per tool call (most on Windows). "
+                       "pip install -r requirements.txt")
+
     adopted = windows.adopt_previous_windows()
     if adopted:
         logger.info("Adopted %d Recaf process(es) left running by a previous server instance: %s",
                     len(adopted), adopted)
     if auto_start:
         logger.info("Auto-start is on: a tool call with no Recaf window will start one "
-                    "(headless when there is no display).")
+                    "(headless unless the server was started with --gui).")
     if idle_stop > 0:
         logger.info("Recaf processes started by this server stop after %ss without a tool call; "
                     "only this Python process stays resident.", idle_stop)
-    if windows.single_mode():
+    if windows.single_scope() == "all":
         logger.info("Single-Recaf mode: open_recaf_window will not start a second instance "
                     "(pass --multi-recaf to allow it).")
+    elif windows.single_scope() == "owned":
+        logger.info("Single-Recaf mode (owned): this server starts at most one Recaf; windows "
+                    "opened by hand do not count (pass --multi-recaf to allow more).")
     logger.info("Looking for Recaf windows...")
     result = config.health_ping()
     logger.info("Health check result: %s", result)

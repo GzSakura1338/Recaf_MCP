@@ -1,57 +1,50 @@
 package com.zinja.recafmcp.routes;
 
-import com.google.gson.JsonObject;
+import com.zinja.recafmcp.http.Page;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.*;
 import software.coley.recaf.info.JvmClassInfo;
 import software.coley.recaf.path.ClassPathNode;
 import software.coley.recaf.workspace.model.Workspace;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.function.Predicate;
 
 final class SearchBytecodeSupport {
     private SearchBytecodeSupport() {
     }
 
-    static List<JsonObject> searchStrings(Workspace ws, Predicate<String> matcher) {
-        List<JsonObject> hits = new ArrayList<>();
-        for (ClassPathNode node : ws.jvmClassesStream().toList()) {
+    static void searchStrings(Workspace ws, Predicate<String> matcher, Page page) {
+        for (ClassPathNode node : ws.jvmClassesStream(false).toList()) {
             JvmClassInfo cls = (JvmClassInfo) node.getValue();
             visitMethods(cls, (method, index, line, insn) -> {
                 if (insn instanceof LdcInsnNode ldcInsn && ldcInsn.cst instanceof String value && matcher.test(value)) {
-                    hits.add(SearchInsnSupport.hit(cls, method, index, line).with("value", value).json());
+                    page.add(() -> SearchInsnSupport.hit(cls, method, index, line).with("value", value).json());
                 }
             });
         }
-        return hits;
     }
 
-    static List<JsonObject> searchNumbers(Workspace ws, String queryValue) {
-        List<JsonObject> hits = new ArrayList<>();
-        for (ClassPathNode node : ws.jvmClassesStream().toList()) {
+    static void searchNumbers(Workspace ws, String queryValue, Page page) {
+        for (ClassPathNode node : ws.jvmClassesStream(false).toList()) {
             JvmClassInfo cls = (JvmClassInfo) node.getValue();
             visitMethods(cls, (method, index, line, insn) -> {
                 Number value = SearchInsnSupport.constantValue(insn);
                 if (value != null && SearchInsnSupport.numberMatches(queryValue, value)) {
-                    hits.add(SearchInsnSupport.hit(cls, method, index, line)
+                    page.add(() -> SearchInsnSupport.hit(cls, method, index, line)
                             .with("value", value.toString())
                             .with("value_type", value.getClass().getSimpleName())
                             .json());
                 }
             });
         }
-        return hits;
     }
 
-    static List<JsonObject> searchInstructions(Workspace ws, String opcode, String operand, String classFilter) {
-        List<JsonObject> hits = new ArrayList<>();
+    static void searchInstructions(Workspace ws, String opcode, String operand, String classFilter, Page page) {
         String opcodeNeedle = SearchInsnSupport.normalize(opcode);
         String operandNeedle = SearchInsnSupport.normalize(operand);
         String classNeedle = classFilter == null ? "" : classFilter.trim();
 
-        for (ClassPathNode node : ws.jvmClassesStream().toList()) {
+        for (ClassPathNode node : ws.jvmClassesStream(false).toList()) {
             JvmClassInfo cls = (JvmClassInfo) node.getValue();
             if (!classNeedle.isEmpty() && !RouteSupport.external(cls.getName()).startsWith(classNeedle)) continue;
 
@@ -64,13 +57,12 @@ final class SearchBytecodeSupport {
                 if (!operandNeedle.isEmpty() && !SearchInsnSupport.normalize(operandText).contains(operandNeedle))
                     return;
 
-                hits.add(SearchInsnSupport.hit(cls, method, index, line)
+                page.add(() -> SearchInsnSupport.hit(cls, method, index, line)
                         .with("opcode", opcodeName)
                         .with("operand", operandText)
                         .json());
             });
         }
-        return hits;
     }
 
     private static void visitMethods(JvmClassInfo cls, InstructionVisitor visitor) {

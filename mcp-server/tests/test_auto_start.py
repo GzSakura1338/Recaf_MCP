@@ -43,14 +43,16 @@ class AutoStartTest(unittest.IsolatedAsyncioTestCase):
         async def fake_discover():
             return list(self.available)
 
-        async def fake_launch(wait_seconds=60):
+        async def fake_launch(wait_seconds=60, implicit=False):
             self.launched.append(wait_seconds)
+            self.implicit.append(implicit)
             self.available = [WINDOW] if self.launch_succeeds else []
             if not self.launch_succeeds:
                 raise windows.WindowError("boom")
             return WINDOW
 
         self.launched = []
+        self.implicit = []
         self.launch_succeeds = True
         self.patches = [
             mock.patch.object(windows, "discover", fake_discover),
@@ -73,6 +75,24 @@ class AutoStartTest(unittest.IsolatedAsyncioTestCase):
         resolved = await windows.resolve("")
         self.assertEqual(resolved["port"], 8750)
         self.assertEqual(self.launched, [20])
+        self.assertEqual(self.implicit, [True])
+
+    async def test_auto_start_works_on_windows_without_display(self):
+        self.available = []
+        windows.configure_launch(auto=True)
+        with mock.patch.object(windows.sys, "platform", "win32"), mock.patch.dict("os.environ", {}, clear=False):
+            for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+                windows.os.environ.pop(name, None)
+            await windows.resolve("")
+        self.assertEqual(len(self.launched), 1)
+
+    def test_implicit_launches_are_headless_unless_gui_is_forced(self):
+        windows.headless = None
+        with mock.patch.object(windows.sys, "platform", "win32"):
+            self.assertTrue(windows._headless_requested(implicit=True))
+            self.assertFalse(windows._headless_requested())
+        windows.headless = False
+        self.assertFalse(windows._headless_requested(implicit=True))
 
     async def test_auto_start_is_skipped_when_a_window_exists(self):
         windows.configure_launch(auto=True)
@@ -101,7 +121,7 @@ class AutoStartTest(unittest.IsolatedAsyncioTestCase):
     async def test_auto_start_refuses_without_display_and_without_headless(self):
         self.available = []
         windows.configure_launch(auto=True, headless_mode=False)
-        with mock.patch.dict("os.environ", {}, clear=False):
+        with mock.patch.object(windows.sys, "platform", "linux"), mock.patch.dict("os.environ", {}, clear=False):
             for name in ("DISPLAY", "WAYLAND_DISPLAY"):
                 windows.os.environ.pop(name, None)
             with self.assertRaises(windows.WindowError):
