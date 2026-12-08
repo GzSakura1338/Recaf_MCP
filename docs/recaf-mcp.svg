@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="264" viewBox="0 0 820 264" role="img" aria-label="An MCP client calls the Python MCP server, which starts a headless Recaf on demand, forwards tool calls to it and stops it again when idle">
+  <style>
+    text { font-family: Verdana, Geneva, "DejaVu Sans", sans-serif; }
+    .bar { fill: #FFFFFF; font-size: 12px; font-weight: bold; }
+    .head { fill: #000000; font-size: 12px; font-weight: bold; }
+    .body { fill: #000000; font-size: 11px; }
+    .tag { fill: #333399; font-size: 11px; font-weight: bold; }
+    .status { fill: #000000; font-size: 12px; }
+    .flow { fill: none; stroke: #8888FF; stroke-width: 3; stroke-dasharray: 6 4; animation: dash 1s linear infinite; }
+    .flow-off { fill: none; stroke: #C8C8C8; stroke-width: 3; stroke-dasharray: 6 4; }
+    .loop { animation-duration: 10s; animation-iteration-count: infinite; animation-timing-function: linear; }
+    .pulse { animation: pulse 2s ease-in-out infinite; }
+
+    .req1 { animation-name: req1; }
+    .req2 { animation-name: req2; }
+    .res1 { animation-name: res1; }
+    .res2 { animation-name: res2; }
+    .burst-out { animation-name: burstOut; }
+    .burst-back { animation-name: burstBack; }
+    .recaf-on { animation-name: recafOn; }
+    .recaf-off { animation-name: recafOff; }
+    .focus { animation-name: focus; }
+    .idle { animation-name: idle; transform-box: fill-box; transform-origin: right center; }
+    .s1 { animation-name: s1; } .s2 { animation-name: s2; } .s3 { animation-name: s3; } .s4 { animation-name: s4; }
+
+    @keyframes dash { to { stroke-dashoffset: -20; } }
+    @keyframes pulse { 50% { opacity: 0.6; } }
+    @keyframes req1 { 0%, 4% { transform: translateX(0); opacity: 0; } 5% { opacity: 1; } 13% { transform: translateX(95px); opacity: 1; } 14%, 100% { transform: translateX(95px); opacity: 0; } }
+    @keyframes recafOn { 0%, 15% { opacity: 0; } 20%, 82% { opacity: 1; } 87%, 100% { opacity: 0; } }
+    @keyframes recafOff { 0%, 15% { opacity: 1; } 20%, 82% { opacity: 0; } 87%, 100% { opacity: 1; } }
+    @keyframes req2 { 0%, 21% { transform: translateX(0); opacity: 0; } 22% { opacity: 1; } 30% { transform: translateX(95px); opacity: 1; } 31%, 100% { transform: translateX(95px); opacity: 0; } }
+    @keyframes res1 { 0%, 33% { transform: translateX(0); opacity: 0; } 34% { opacity: 1; } 42% { transform: translateX(-95px); opacity: 1; } 43%, 100% { transform: translateX(-95px); opacity: 0; } }
+    @keyframes res2 { 0%, 43% { transform: translateX(0); opacity: 0; } 44% { opacity: 1; } 52% { transform: translateX(-95px); opacity: 1; } 53%, 100% { transform: translateX(-95px); opacity: 0; } }
+    @keyframes burstOut { 0%, 54% { transform: translateX(0); opacity: 0; } 55% { opacity: 1; } 60% { transform: translateX(380px); opacity: 1; } 61%, 100% { transform: translateX(380px); opacity: 0; } }
+    @keyframes burstBack { 0%, 60% { transform: translateX(0); opacity: 0; } 61% { opacity: 1; } 66% { transform: translateX(-380px); opacity: 1; } 67%, 100% { transform: translateX(-380px); opacity: 0; } }
+    @keyframes focus { 0%, 4% { opacity: 0; } 5%, 12% { opacity: 1; } 14%, 42% { opacity: 0; } 43%, 67% { opacity: 1; } 69%, 100% { opacity: 0; } }
+    @keyframes idle { 0%, 67% { transform: scaleX(1); } 82%, 86% { transform: scaleX(0); } 87%, 100% { transform: scaleX(1); } }
+    @keyframes s1 { 0%, 1% { opacity: 0; } 3%, 18% { opacity: 1; } 20%, 100% { opacity: 0; } }
+    @keyframes s2 { 0%, 19% { opacity: 0; } 21%, 64% { opacity: 1; } 66%, 100% { opacity: 0; } }
+    @keyframes s3 { 0%, 65% { opacity: 0; } 67%, 83% { opacity: 1; } 85%, 100% { opacity: 0; } }
+    @keyframes s4 { 0%, 84% { opacity: 0; } 86%, 98% { opacity: 1; } 100% { opacity: 0; } }
+
+    @media (prefers-reduced-motion: reduce) {
+      .loop, .flow, .pulse { animation: none; }
+      .recaf-off, .req1, .req2, .res1, .res2, .burst-out, .burst-back, .focus, .s1, .s3, .s4 { opacity: 0; }
+    }
+  </style>
+
+  <defs>
+    <pattern id="bumps" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="1" height="1" fill="#DDDDFF"/>
+      <rect x="1" y="1" width="1" height="1" fill="#5555BB"/>
+      <rect x="2" y="2" width="1" height="1" fill="#DDDDFF"/>
+      <rect x="3" y="3" width="1" height="1" fill="#5555BB"/>
+    </pattern>
+    <pattern id="chunks" x="668" y="0" width="8" height="264" patternUnits="userSpaceOnUse">
+      <rect width="6" height="264" fill="#8888FF"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="12" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#8888FF"/>
+    </marker>
+    <marker id="arrow-off" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="12" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#C8C8C8"/>
+    </marker>
+  </defs>
+
+  <rect x="2" y="2" width="816" height="260" fill="#FFFFFF" stroke="#8888FF" stroke-width="4"/>
+
+  <rect x="2" y="2" width="816" height="38" fill="#8888FF"/>
+  <text x="14" y="29" fill="#FFFFFF" font-size="20" font-weight="bold">Recaf MCP</text>
+  <rect x="146" y="12" width="582" height="18" fill="url(#bumps)"/>
+  <g stroke="#333399" fill="#CCCCFF">
+    <rect x="738.5" y="11.5" width="20" height="18"/>
+    <rect x="762.5" y="11.5" width="20" height="18"/>
+    <rect x="786.5" y="11.5" width="20" height="18"/>
+  </g>
+  <g stroke="#FFFFFF">
+    <path d="M739.5 28.5 V12.5 H757.5 M763.5 28.5 V12.5 H781.5 M787.5 28.5 V12.5 H805.5" fill="none"/>
+  </g>
+  <g stroke="#000000" stroke-width="1.5" fill="none">
+    <path d="M743 24.5 H754"/>
+    <rect x="767.5" y="15.5" width="11" height="9"/>
+    <path d="M792 16 L801 25 M801 16 L792 25"/>
+  </g>
+
+  <rect x="10.5" y="50.5" width="799" height="22" fill="#8888FF" stroke="#333333"/>
+  <text class="bar" x="18" y="66">How a tool call runs</text>
+
+  <text class="tag" x="267.5" y="128" text-anchor="middle">MCP</text>
+  <text class="tag" x="552.5" y="128" text-anchor="middle">HTTP</text>
+  <line class="flow" x1="220" y1="138" x2="315" y2="138" marker-end="url(#arrow)"/>
+  <line class="flow" x1="315" y1="160" x2="220" y2="160" marker-end="url(#arrow)"/>
+  <line class="flow-off" x1="505" y1="138" x2="600" y2="138" marker-end="url(#arrow-off)"/>
+  <line class="flow-off" x1="600" y1="160" x2="505" y2="160" marker-end="url(#arrow-off)"/>
+  <g class="loop recaf-on">
+    <line class="flow" x1="505" y1="138" x2="600" y2="138" marker-end="url(#arrow)"/>
+    <line class="flow" x1="600" y1="160" x2="505" y2="160" marker-end="url(#arrow)"/>
+  </g>
+
+  <g stroke="#000000">
+    <rect class="loop req1" x="214" y="134" width="12" height="8" fill="#0000CC"/>
+    <rect class="loop req2" x="499" y="134" width="12" height="8" fill="#0000CC"/>
+    <rect class="loop res1" x="594" y="156" width="12" height="8" fill="#009900"/>
+    <rect class="loop res2" x="309" y="156" width="12" height="8" fill="#009900"/>
+    <rect class="loop burst-out" x="214" y="134" width="12" height="8" fill="#0000CC"/>
+    <rect class="loop burst-back" x="594" y="156" width="12" height="8" fill="#009900"/>
+  </g>
+
+  <rect class="loop focus" x="25.5" y="87.5" width="199" height="99" fill="none" stroke="#0000CC" stroke-dasharray="2 2"/>
+  <rect x="30.5" y="92.5" width="190" height="22" fill="#8888FF" stroke="#333333"/>
+  <rect x="30.5" y="114.5" width="190" height="68" fill="#E8E8E8" stroke="#333333"/>
+  <text class="bar" x="38" y="108">MCP Client</text>
+  <rect x="40.5" y="122.5" width="170" height="50" fill="#CCCCFF" stroke="#333333"/>
+  <text class="head" x="125.5" y="143" text-anchor="middle">Claude Code</text>
+  <text class="body" x="125.5" y="161" text-anchor="middle">IDE · DSH · any client</text>
+
+  <rect x="315.5" y="92.5" width="190" height="22" fill="#8888FF" stroke="#333333"/>
+  <rect x="315.5" y="114.5" width="190" height="68" fill="#E8E8E8" stroke="#333333"/>
+  <text class="bar" x="323" y="108">Python MCP Server</text>
+  <rect x="325.5" y="122.5" width="170" height="50" fill="#CCCCFF" stroke="#333333"/>
+  <text class="head" x="410.5" y="143" text-anchor="middle">127.0.0.1:8751</text>
+  <text class="body" x="410.5" y="161" text-anchor="middle">70 tools</text>
+  <g class="pulse">
+    <rect x="328" y="192" width="165" height="20" fill="#CC0000"/>
+    <text x="410.5" y="206" fill="#FFFFFF" font-size="11" font-weight="bold" text-anchor="middle">ALWAYS ON · ~100 MB</text>
+  </g>
+
+  <g class="loop recaf-off">
+    <rect x="600.5" y="92.5" width="190" height="22" fill="#B8B8B8" stroke="#808080"/>
+    <rect x="600.5" y="114.5" width="190" height="68" fill="#E8E8E8" stroke="#808080"/>
+    <text class="bar" x="608" y="108" style="fill:#F4F4F4">Recaf 4</text>
+    <rect x="610.5" y="122.5" width="170" height="50" fill="#E0E0E0" stroke="#A0A0A0" stroke-dasharray="4 3"/>
+    <text class="head" x="696.5" y="144" text-anchor="middle" style="fill:#FFFFFF">not running</text>
+    <text class="head" x="695.5" y="143" text-anchor="middle" style="fill:#8A8A8A">not running</text>
+    <text class="body" x="696.5" y="162" text-anchor="middle" style="fill:#FFFFFF">starts on demand</text>
+    <text class="body" x="695.5" y="161" text-anchor="middle" style="fill:#8A8A8A">starts on demand</text>
+  </g>
+  <g class="loop recaf-on">
+    <rect x="600.5" y="92.5" width="190" height="22" fill="#8888FF" stroke="#333333"/>
+    <rect x="600.5" y="114.5" width="190" height="68" fill="#E8E8E8" stroke="#333333"/>
+    <text class="bar" x="608" y="108">Recaf 4 + Plugin</text>
+    <rect x="610.5" y="122.5" width="170" height="50" fill="#CCCCFF" stroke="#333333"/>
+    <text class="head" x="695.5" y="143" text-anchor="middle">headless</text>
+    <text class="body" x="695.5" y="161" text-anchor="middle">127.0.0.1:8750</text>
+  </g>
+
+  <text class="body" x="600" y="206">idle stop</text>
+  <rect x="666" y="194" width="124" height="14" fill="#FFFFFF"/>
+  <rect x="668" y="196" width="120" height="10" fill="url(#chunks)"/>
+  <rect class="loop idle" x="668" y="196" width="120" height="10" fill="#FFFFFF"/>
+  <path d="M666.5 207.5 V194.5 H789.5" fill="none" stroke="#333399"/>
+  <path d="M666.5 207.5 H789.5 V194.5" fill="none" stroke="#CCCCFF"/>
+
+  <rect x="10" y="226" width="630" height="26" fill="#EEEEEE"/>
+  <path d="M10.5 251.5 V226.5 H639.5" fill="none" stroke="#808080"/>
+  <path d="M10.5 251.5 H639.5 V226.5" fill="none" stroke="#D8D8D8"/>
+  <rect class="loop recaf-off" x="18.5" y="234.5" width="10" height="10" fill="#A0A0A0" stroke="#333333"/>
+  <rect class="loop recaf-on" x="18.5" y="234.5" width="10" height="10" fill="#33CC33" stroke="#333333"/>
+  <text class="status loop s1" x="36" y="244">a tool call finds no Recaf → the server starts a headless one</text>
+  <text class="status loop s2" x="36" y="244">decompile · search strings and instructions · xrefs · rename · edit bytecode</text>
+  <text class="status loop s3" x="36" y="244">no calls for a while → the idle timer runs out</text>
+  <text class="status loop s4" x="36" y="244">Recaf is stopped · only the Python server stays resident</text>
+
+  <rect x="646" y="226" width="164" height="26" fill="#EEEEEE"/>
+  <path d="M646.5 251.5 V226.5 H809.5" fill="none" stroke="#808080"/>
+  <path d="M646.5 251.5 H809.5 V226.5" fill="none" stroke="#D8D8D8"/>
+  <text class="body loop recaf-off" x="656" y="243">Recaf: stopped</text>
+  <text class="body loop recaf-on" x="656" y="243">Recaf: running</text>
+</svg>
