@@ -94,6 +94,16 @@ async def _calls(count: int) -> None:
 
 
 def _connections() -> int:
+    """Open descriptors (Linux) or kernel handles (Windows): a new connection adds some."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        count = wintypes.DWORD()
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count))
+        return count.value
     try:
         return len(os.listdir(f"/proc/{os.getpid()}/fd"))
     except OSError:
@@ -142,6 +152,34 @@ async def _list_windows(count: int) -> dict:
     }
 
 
+async def _stale_window(first) -> dict:
+    """A window closed while another one is open: what the next call pays to notice.
+
+    Closing a Recaf drops its port, so the cached window is now a refused connect
+    (instant on Linux, ~2s of SYN retries on Windows) followed by a rediscovery.
+    """
+    await config.get_from_recaf("/class-info", {"name": "a/b/C"})
+    await config.aclose()             # Recaf's exit also drops every keep-alive connection
+    if hasattr(windows, "aclose"):
+        try:
+            await windows.aclose()
+        except RuntimeError:          # its client still belongs to an earlier, closed loop
+            pass
+    first.shutdown()
+    first.server_close()
+    second = _serve(WINDOW_PORT + 1)
+    try:
+        before = time.perf_counter()
+        result = await config.get_from_recaf("/class-info", {"name": "a/b/C"})
+        wall = (time.perf_counter() - before) * 1000
+    finally:
+        second.shutdown()
+        second.server_close()
+    if not isinstance(result, dict) or result.get("name") != "a/b/C":
+        raise SystemExit(f"stale-window call failed: {result!r}")
+    return {"next_call_ms": round(wall, 1)}
+
+
 async def _idle_cpu(seconds: float) -> dict:
     cpu_before = time.process_time()
     wall_before = time.perf_counter()
@@ -160,19 +198,39 @@ def main() -> int:
                         "(default: the one next to this script)")
     args = parser.parse_args()
 
-    _serve(WINDOW_PORT)
+    plugin = _serve(WINDOW_PORT)
     windows.configure("127.0.0.1", WINDOW_PORT, ())
     windows.invalidate()
 
     result = asyncio.run(_measure(args.calls))
     result["list_windows"] = asyncio.run(_list_windows(args.calls))
     result["idle"] = asyncio.run(_idle_cpu(args.idle_seconds))
+    result["stale_window"] = asyncio.run(_stale_window(plugin))
     result["rss_mb"] = round(_rss_kb() / 1024, 1)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
 
 def _rss_kb() -> int:
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        if kernel32.K32GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            return counters.WorkingSetSize // 1024
+        return 0
     try:
         with open("/proc/self/status", encoding="ascii") as handle:
             for line in handle:

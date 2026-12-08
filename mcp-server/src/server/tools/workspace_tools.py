@@ -20,8 +20,9 @@ async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60) -> dict:
     opened in the new window as soon as it is up. The default window chosen
     with switch_recaf_window is left unchanged.
 
-    In single-Recaf mode (the Linux default) this fails when a window is already
-    running; reuse that window or stop it, or start the server with --multi-recaf.
+    In single-Recaf mode this fails when a window is already running (Linux) or
+    when this server already started one (Windows); reuse that window, or start
+    the server with --multi-recaf.
 
     MCP Tool: open_recaf_window
     """
@@ -73,7 +74,10 @@ async def open_workspace(path: str) -> dict:
 
     MCP Tool: open_workspace
     """
-    return await post_to_recaf("workspace/open", {"path": path})
+    result = await post_to_recaf("workspace/open", {"path": path})
+    # A window's label carries its jar name: the cached list would keep the old one.
+    windows.invalidate()
+    return result
 
 
 async def close_workspace() -> dict:
@@ -82,7 +86,9 @@ async def close_workspace() -> dict:
 
     MCP Tool: close_workspace
     """
-    return await post_to_recaf("workspace/close", {})
+    result = await post_to_recaf("workspace/close", {})
+    windows.invalidate()
+    return result
 
 
 async def add_supporting_resource(path: str) -> dict:

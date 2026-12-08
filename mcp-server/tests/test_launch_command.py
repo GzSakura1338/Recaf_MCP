@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -111,8 +112,39 @@ class HeadlessCommandTest(unittest.TestCase):
         self.assertEqual(described["label"], "1:client.jar")
 
 
+    def test_gui_launch_skips_a_jar_built_for_another_os(self):
+        windows.headless = False
+        other = {"win32": "linux-natives.so"}.get(sys.platform, "windows-natives.dll")
+        mine = {"win32": "glass.dll", "darwin": "libglass.dylib"}.get(sys.platform, "libglass.so")
+        native_name = f"recaf-{windows.platform_tag()}.jar"
+        with tempfile.TemporaryDirectory() as tmp:
+            libs = Path(tmp) / "libs"
+            libs.mkdir()
+            with zipfile.ZipFile(libs / "recaf.jar", "w") as archive:
+                archive.writestr(other, b"")
+            with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(windows, "REPO_ROOT", Path(tmp)):
+                os.environ.pop("RECAF_JAR", None)
+                with self.assertRaises(windows.WindowError) as ctx:
+                    windows._launch_command([])
+                self.assertIn("JavaFX natives", str(ctx.exception))
+                with zipfile.ZipFile(libs / native_name, "w") as archive:
+                    archive.writestr(mine, b"")
+                command = windows._launch_command([])
+        self.assertTrue(command[command.index("-jar") + 1].endswith(native_name))
+        self.assertNotIn("--headless", command)
+
+    def test_headless_launch_does_not_need_natives(self):
+        windows.headless = True
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = Path(tmp) / "recaf.jar"
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr("libglass-elsewhere.bin", b"")
+            with mock.patch.dict(os.environ, {"RECAF_JAR": str(jar)}):
+                command = windows._launch_command([])
+        self.assertIn("--headless", command)
+
+
 class CommandLineFallbackTest(unittest.TestCase):
-    @unittest.skipIf(sys.platform == "win32", "Linux process inspection only")
     def test_current_process_command_line_is_readable(self):
         command = windows._command_line_of(os.getpid())
         self.assertTrue(command)

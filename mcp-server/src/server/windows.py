@@ -24,10 +24,16 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+
+if sys.platform == "win32":
+    from . import win32
+else:
+    win32 = None
 
 PORT_SPAN = 20
 RESERVED_PORTS = {8751}
@@ -69,19 +75,24 @@ auto_start_wait: int = 90
 AUTO_START_RETRY_SECONDS = 60.0
 
 # Stop Recaf again after this many seconds without a Recaf tool call (0 = keep it
-# running). Only processes this server started are tracked, so a Recaf the user
-# launched (GUI or scripts/linux) is never touched. This is what keeps a host
+# running). Only headless processes this server started are tracked, so a Recaf
+# the user launched (GUI or scripts) is never touched, and neither is a GUI window
+# this server opened: someone may be looking at it. This is what keeps a host
 # session cheap: the Java side exists only while it is being used.
 idle_stop_seconds: float = 0.0
 
-# One Recaf at a time on Linux: a second instance only costs memory, and the
-# headless host has no use for parallel windows. None = auto (single on Linux).
-single_recaf: Optional[bool] = None
+# How many Recaf processes may run. None = auto: "all" on Linux (one Recaf at a
+# time: a second instance only costs memory, and a headless host has no use for
+# parallel windows), "owned" on Windows (this server starts at most one; windows
+# the user opened do not count), "" elsewhere (no limit).
+single_recaf: Optional[str] = None
 
 _auto_start_lock: Optional[asyncio.Lock] = None
 _auto_start_failed_at = 0.0
 _owned_windows: Dict[int, str] = {}
 _owned_procs: Dict[int, Any] = {}
+# Every pid this server launched (GUI ones included), for the "owned" single scope.
+_started_pids: set = set()
 _last_activity = 0.0
 _idle_thread: Optional[threading.Thread] = None
 # Set by every tool call: the watchdog sleeps on it instead of waking up to look.
@@ -139,7 +150,7 @@ def configure_launch(recaf_jar: Optional[str] = None, headless_mode: Optional[bo
                      java: Optional[str] = None, java_args: Optional[List[str]] = None,
                      log: Optional[str] = None, auto: Optional[bool] = None,
                      auto_wait: Optional[int] = None, idle_stop: Optional[int] = None,
-                     single: Optional[bool] = None) -> None:
+                     single: Any = None) -> None:
     """Configure how open_recaf_window (and auto-start) launches a Recaf process."""
     global launch_jar, headless, plugin_dir, data_dir, java_binary, extra_java_args, launch_log
     global auto_start, auto_start_wait, idle_stop_seconds, single_recaf
@@ -164,20 +175,50 @@ def configure_launch(recaf_jar: Optional[str] = None, headless_mode: Optional[bo
     if idle_stop is not None:
         idle_stop_seconds = max(0.0, float(idle_stop))
     if single is not None:
-        single_recaf = single
+        single_recaf = _single_scope_value(single)
+
+
+def _single_scope_value(value: Any) -> str:
+    if value is True:
+        return "all"
+    if value is False:
+        return ""
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on", "all"}:
+        return "all"
+    if text in {"0", "false", "no", "off", "", "multi"}:
+        return ""
+    if text == "owned":
+        return "owned"
+    raise ValueError(f"single-Recaf scope must be one of all/owned/off, not {value!r}")
+
+
+def single_scope() -> str:
+    """'all': never a second Recaf; 'owned': at most one started here; '': no limit."""
+    if single_recaf is not None:
+        return single_recaf
+    if sys.platform.startswith("linux"):
+        return "all"
+    if sys.platform == "win32":
+        return "owned"
+    return ""
 
 
 def single_mode() -> bool:
-    """True when this server refuses to run a second Recaf (default on Linux)."""
-    if single_recaf is not None:
-        return single_recaf
-    return sys.platform.startswith("linux")
+    """True when this server limits how many Recaf processes run."""
+    return bool(single_scope())
 
 
-def _headless_requested() -> bool:
-    """True when a new Recaf should start with --headless --idle (no display needed)."""
+def _headless_requested(implicit: bool = False) -> bool:
+    """True when a new Recaf should start with --headless --idle (no display needed).
+
+    `implicit` marks a launch nobody asked for (auto-start): it runs headless unless
+    --gui forces a window, so a tool call never pops a window up on someone's desktop.
+    """
     if headless is not None:
         return headless
+    if implicit:
+        return True
     # Auto: a Linux box without a display cannot start Recaf's GUI at all, so
     # headless is the only thing that can work there.
     return sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
@@ -200,9 +241,14 @@ def owned_windows() -> Dict[int, str]:
     return dict(_owned_windows)
 
 
-def _remember_owned(window: Dict[str, Any], process: Any = None) -> None:
+def _remember_owned(window: Dict[str, Any], process: Any = None, headless_mode: Optional[bool] = None) -> None:
     pid = window.get("pid")
     if not pid:
+        return
+    _started_pids.add(int(pid))
+    is_headless = window.get("headless") if headless_mode is None else headless_mode
+    if not is_headless:
+        # A GUI window belongs to whoever is looking at it: never recycled or killed on exit.
         return
     label = window.get("label") or f"port {window.get('port')}"
     _owned_windows[int(pid)] = label
@@ -268,6 +314,8 @@ def _pid_alive(pid: int) -> bool:
     """Cheap liveness check; only used to decide whether another server still owns pids."""
     if pid <= 0:
         return False
+    if win32 is not None:
+        return win32.alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -281,14 +329,22 @@ def _pid_alive(pid: int) -> bool:
 
 def _looks_like_our_recaf(pid: int) -> bool:
     """Adopt only processes that are clearly a headless Recaf this tool started."""
-    command = _proc_command_line(pid) or _ps_command_line(pid) or []
-    if not command or "--headless" not in command:
+    command = _command_line_of(pid) or []
+    if not command or "--headless" not in command or "-jar" not in command:
         return False
-    if not any(part.endswith("recaf.jar") for part in command):
+    jar = command[command.index("-jar") + 1] if command.index("-jar") + 1 < len(command) else ""
+    name = jar.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if not (name.startswith("recaf") and name.endswith(".jar")) and not _same_path(jar, launch_jar):
         return False
-    if plugin_dir and not any(part == plugin_dir for part in command):
+    if plugin_dir and not any(_same_path(part, plugin_dir) for part in command):
         return False
     return True
+
+
+def _same_path(a: Optional[str], b: Optional[str]) -> bool:
+    if not a or not b:
+        return False
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
 def adopt_previous_windows() -> List[int]:
@@ -357,7 +413,7 @@ def _idle_loop() -> None:
             if _idle_wakeup.wait(remaining):
                 _idle_wakeup.clear()
             continue
-        stopped = stop_owned_windows_now()
+        stopped = stop_owned_windows_now(f"{int(time.monotonic() - last)}s without tool calls")
         if not stopped:
             # The process refused to die; do not spin on it.
             _idle_wakeup.wait(IDLE_RETRY_SECONDS)
@@ -391,11 +447,11 @@ def _reap(pid: int) -> None:
             pass
 
 
-def stop_owned_windows_now() -> List[int]:
-    """Synchronous stop for signal/exit paths, where no event loop is available."""
+def stop_owned_windows_now(reason: str = "this MCP server is shutting down") -> List[int]:
+    """Synchronous stop for the watchdog thread and signal/exit paths (no event loop there)."""
     stopped: List[int] = []
     for pid, label in list(_owned_windows.items()):
-        _log(f"stopping Recaf pid {pid} ({label}): this MCP server is shutting down")
+        _log(f"stopping Recaf pid {pid} ({label}): {reason}")
         if not _terminate_pid(pid, wait=3.0):
             _log(f"could not stop Recaf pid {pid} ({label})")
             continue
@@ -410,13 +466,9 @@ def stop_owned_windows_now() -> List[int]:
 
 def _terminate_pid(pid: int, wait: float = 8.0) -> bool:
     """Ask one process to exit, then force it. True when it is gone or already was."""
-    if sys.platform == "win32":
-        try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                           capture_output=True, timeout=20, check=False)
-            return True
-        except (OSError, subprocess.SubprocessError):
-            return False
+    if win32 is not None:
+        # A detached headless JVM has no console and no window to ask politely.
+        return win32.terminate(pid, wait)
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -536,9 +588,31 @@ async def aclose() -> None:
         await client.aclose()
 
 
+def is_local_host() -> bool:
+    return host in ("127.0.0.1", "localhost", "::1") or host.startswith("127.")
+
+
+def _listening_ports() -> Optional[Dict[int, int]]:
+    """Listening local ports, or None when probing every port is the only way to know.
+
+    Windows answers a connect to a closed loopback port only after ~2s of SYN
+    retries, so probing the whole range costs the full connect timeout per scan.
+    Reading the listener table first (~0.5ms) skips every port nobody listens on.
+    """
+    if win32 is None or not is_local_host():
+        return None
+    try:
+        return win32.listening_ports()
+    except OSError:
+        return None
+
+
 async def discover() -> List[Dict[str, Any]]:
     global _cache, _cache_time, _next_number
     ports = [p for p in range(base_port, base_port + PORT_SPAN) if p not in skip_ports]
+    listening = _listening_ports()
+    if listening is not None:
+        ports = [p for p in ports if p in listening]
     probed = await asyncio.gather(*(_probe(_probe_client(), p) for p in ports))
 
     found = [info for info in probed if info]
@@ -661,7 +735,7 @@ async def _ensure_window() -> bool:
             return True
         _log("no Recaf window found; starting one (auto-start)")
         try:
-            window = await launch(auto_start_wait)
+            window = await launch(auto_start_wait, implicit=True)
         except WindowError as e:
             _auto_start_failed_at = time.monotonic()
             _log(f"auto-start failed: {e}")
@@ -673,8 +747,10 @@ async def _ensure_window() -> bool:
 
 
 def _headless_available_for_autostart() -> bool:
-    """A GUI Recaf cannot start without a display; headless can."""
-    return _headless_requested() or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    """A GUI Recaf cannot start without a display; headless can. Windows always has one."""
+    if _headless_requested(implicit=True) or not sys.platform.startswith("linux"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 async def resolve_base() -> str:
@@ -692,12 +768,13 @@ async def list_windows() -> Dict[str, Any]:
         "windows": [describe(w, _active_window) for w in found],
         "active": current["label"] if current else None,
         "single_recaf": single_mode(),
+        "single_scope": single_scope() or "off",
     }
     if not found and auto_start:
         # Listing should not spawn a JVM, but the model needs to know it can just call.
         result["auto_start"] = True
         result["hint"] = ("no Recaf window is running yet; the next tool call starts one "
-                          "(headless when there is no display) and then runs")
+                          "(headless unless the server was started with --gui) and then runs")
     return result
 
 
@@ -734,26 +811,6 @@ def _java_executable() -> Optional[str]:
     return None
 
 
-def _split_windows_command_line(command_line: str) -> List[str]:
-    import ctypes
-    from ctypes import wintypes
-
-    shell32 = ctypes.windll.shell32
-    shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
-    shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
-    kernel32 = ctypes.windll.kernel32
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-
-    argc = ctypes.c_int(0)
-    argv = shell32.CommandLineToArgvW(command_line, ctypes.byref(argc))
-    if not argv:
-        return []
-    try:
-        return [argv[i] for i in range(argc.value)]
-    finally:
-        kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
-
-
 def _proc_command_line(pid: int) -> Optional[List[str]]:
     """Exact argv from /proc (Linux). Fails on hidepid mounts and non-Linux systems."""
     try:
@@ -782,22 +839,9 @@ def _ps_command_line(pid: int) -> Optional[List[str]]:
 
 
 def _command_line_of(pid: int) -> Optional[List[str]]:
-    if sys.platform != "win32":
-        return _proc_command_line(pid) or _ps_command_line(pid)
-
-    script = (
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"
-    )
-    try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    command_line = out.stdout.decode("utf-8", errors="replace").strip()
-    return _split_windows_command_line(command_line) or None if command_line else None
+    if win32 is not None:
+        return win32.command_line(int(pid))
+    return _proc_command_line(pid) or _ps_command_line(pid)
 
 
 def _jar_command(jar: str) -> List[str]:
@@ -826,18 +870,54 @@ def _headless_command(jar: str) -> List[str]:
     return command
 
 
-def _window_command(jar: str) -> List[str]:
-    return _headless_command(jar) if _headless_requested() else _jar_command(jar)
+def _window_command(jar: str, headless_mode: Optional[bool] = None) -> List[str]:
+    if headless_mode is None:
+        headless_mode = _headless_requested()
+    return _headless_command(jar) if headless_mode else _jar_command(jar)
 
 
-def _launch_command(found: List[Dict[str, Any]]) -> List[str]:
+def platform_tag() -> str:
+    if sys.platform == "win32":
+        return "windows"
+    return "macos" if sys.platform == "darwin" else "linux"
+
+
+def recaf_jar_candidates() -> List[Path]:
+    """$RECAF_JAR, then libs/recaf-<os>.jar (a local, untracked build for this OS), then the pinned jar."""
+    libs = REPO_ROOT / "libs"
+    env = os.environ.get("RECAF_JAR")
+    return [*([Path(env)] if env else []), libs / f"recaf-{platform_tag()}.jar", libs / "recaf.jar",
+            REPO_ROOT.parent / "recaf" / "recaf.jar"]
+
+
+_gui_natives_cache: Dict[Tuple[str, float], bool] = {}
+
+
+def _jar_has_gui_natives(jar: str) -> bool:
+    """A Recaf release bundles the JavaFX natives of one OS; its GUI cannot start anywhere else."""
+    suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    try:
+        key = (jar, os.path.getmtime(jar))
+        if key not in _gui_natives_cache:
+            with zipfile.ZipFile(jar) as archive:
+                _gui_natives_cache[key] = any(name.lower().endswith(suffix) for name in archive.namelist())
+        return _gui_natives_cache[key]
+    except (OSError, zipfile.BadZipFile):
+        return True
+
+
+def _launch_command(found: List[Dict[str, Any]], implicit: bool = False) -> List[str]:
+    want_headless = _headless_requested(implicit)
     if launch_jar:
-        return _window_command(launch_jar)
+        if not want_headless and not _jar_has_gui_natives(launch_jar):
+            raise WindowError(f"{launch_jar} has no {platform_tag()} JavaFX natives (it is a Recaf build "
+                              f"for another OS), so its GUI cannot start here; pass a {platform_tag()} "
+                              f"build with --recaf-jar or start Recaf headless")
+        return _window_command(launch_jar, want_headless)
 
     # Copying an open window's command line keeps its java, jar and mode. Only a
     # window started in the mode we want is copied, so an explicit --headless /
     # --gui always wins, and a headless window keeps its -r / -d flags.
-    want_headless = _headless_requested()
     for window in found:
         pid = window.get("pid")
         if not pid:
@@ -848,11 +928,20 @@ def _launch_command(found: List[Dict[str, Any]]) -> List[str]:
         if ("--headless" in command) == want_headless:
             return command
 
-    for candidate in (os.environ.get("RECAF_JAR"), REPO_ROOT / "libs" / "recaf.jar",
-                      REPO_ROOT.parent / "recaf" / "recaf.jar"):
-        if candidate and Path(candidate).is_file():
-            return _window_command(str(candidate))
-    if _headless_requested():
+    wrong_os = []
+    for candidate in recaf_jar_candidates():
+        if not candidate.is_file():
+            continue
+        if not want_headless and not _jar_has_gui_natives(str(candidate)):
+            wrong_os.append(str(candidate))
+            continue
+        return _window_command(str(candidate), want_headless)
+    if wrong_os:
+        raise WindowError(
+            f"cannot start a Recaf GUI: {', '.join(wrong_os)} has no {platform_tag()} JavaFX natives; "
+            f"put a {platform_tag()} build at libs/recaf-{platform_tag()}.jar or pass --recaf-jar"
+        )
+    if want_headless:
         raise WindowError(
             "cannot tell how to start headless Recaf: no recaf.jar was found; start the MCP server "
             "with --recaf-jar <path to recaf.jar> (and --recaf-plugins-dir <dir with the plugin jar>)"
@@ -861,6 +950,25 @@ def _launch_command(found: List[Dict[str, Any]]) -> List[str]:
         "cannot tell how to start Recaf: no open window reports its command line and no recaf.jar "
         "was found; start the MCP server with --recaf-jar <path to recaf.jar>"
     )
+
+
+def _check_single(found: List[Dict[str, Any]]) -> None:
+    scope = single_scope()
+    running = sorted(found, key=lambda w: w["window"])
+    if scope == "all" and running:
+        labels = ", ".join(w["label"] for w in running)
+        raise WindowError(
+            f"single-Recaf mode: {labels} is already running; reuse it with window=... "
+            f"or stop it first (start the server with --multi-recaf to allow several)"
+        )
+    mine = [w for w in running if w.get("pid") in _started_pids or w.get("pid") in _owned_windows]
+    if scope == "owned" and mine:
+        labels = ", ".join(w["label"] for w in mine)
+        raise WindowError(
+            f"single-Recaf mode: {labels} was already started by this server; load the next jar into "
+            f"it with open_workspace(window=...) instead of opening another window "
+            f"(start the server with --multi-recaf to allow several)"
+        )
 
 
 def _launch_cwd(command: List[str]) -> Optional[str]:
@@ -878,16 +986,11 @@ def _detached_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
-async def launch(wait_seconds: int = 60) -> Dict[str, Any]:
-    before = {w["instance_id"] for w in await _windows(refresh=True)}
-    if single_mode() and before:
-        running = sorted(_cache, key=lambda w: w["window"])
-        labels = ", ".join(w["label"] for w in running)
-        raise WindowError(
-            f"single-Recaf mode: {labels} is already running; reuse it with window=... "
-            f"or stop it first (start the server with --multi-recaf to allow several)"
-        )
-    command = await asyncio.to_thread(_launch_command, list(_cache))
+async def launch(wait_seconds: int = 60, implicit: bool = False) -> Dict[str, Any]:
+    found = await _windows(refresh=True)
+    before = {w["instance_id"] for w in found}
+    _check_single(found)
+    command = await asyncio.to_thread(_launch_command, list(found), implicit)
     stdout = subprocess.DEVNULL
     stderr = subprocess.DEVNULL
     log_handle = None
@@ -913,7 +1016,7 @@ async def launch(wait_seconds: int = 60) -> Dict[str, Any]:
         await asyncio.sleep(0.5)
         for window in await discover():
             if window["instance_id"] not in before:
-                _remember_owned(window, process)
+                _remember_owned(window, process, "--headless" in command)
                 return window
         if process.poll() is not None:
             raise WindowError(f"Recaf exited with code {process.returncode} before its plugin came up; "
