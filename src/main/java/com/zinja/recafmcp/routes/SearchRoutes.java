@@ -35,7 +35,7 @@ public class SearchRoutes {
             }
 
             Matcher matcher = Matcher.of(req.query("pattern", ""), req.queryBool("regex", false), req.queryBool("case_sensitive", true));
-            List<String> names = ws.jvmClassesStream()
+            List<String> names = ws.jvmClassesStream(false)
                     .map(ClassPathNode::getValue)
                     .map(ClassInfo::getName)
                     .map(name -> name.replace('/', '.'))
@@ -63,7 +63,7 @@ public class SearchRoutes {
             String kind = req.query("kind", "any");
             List<JsonObject> hits = new ArrayList<>();
 
-            ws.jvmClassesStream().forEach(node -> {
+            ws.jvmClassesStream(false).forEach(node -> {
                 JvmClassInfo cls = (JvmClassInfo) node.getValue();
                 if (kind.equals("any") || kind.equals("method")) {
                     for (MethodMember method : cls.getMethods()) {

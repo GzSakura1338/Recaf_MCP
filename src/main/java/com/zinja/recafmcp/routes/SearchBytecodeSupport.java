@@ -17,7 +17,7 @@ final class SearchBytecodeSupport {
 
     static List<JsonObject> searchStrings(Workspace ws, Predicate<String> matcher) {
         List<JsonObject> hits = new ArrayList<>();
-        for (ClassPathNode node : ws.jvmClassesStream().toList()) {
+        for (ClassPathNode node : ws.jvmClassesStream(false).toList()) {
             JvmClassInfo cls = (JvmClassInfo) node.getValue();
             visitMethods(cls, (method, index, line, insn) -> {
                 if (insn instanceof LdcInsnNode ldcInsn && ldcInsn.cst instanceof String value && matcher.test(value)) {
@@ -30,7 +30,7 @@ final class SearchBytecodeSupport {
 
     static List<JsonObject> searchNumbers(Workspace ws, String queryValue) {
         List<JsonObject> hits = new ArrayList<>();
-        for (ClassPathNode node : ws.jvmClassesStream().toList()) {
+        for (ClassPathNode node : ws.jvmClassesStream(false).toList()) {
             JvmClassInfo cls = (JvmClassInfo) node.getValue();
             visitMethods(cls, (method, index, line, insn) -> {
                 Number value = SearchInsnSupport.constantValue(insn);
@@ -51,7 +51,7 @@ final class SearchBytecodeSupport {
         String operandNeedle = SearchInsnSupport.normalize(operand);
         String classNeedle = classFilter == null ? "" : classFilter.trim();
 
-        for (ClassPathNode node : ws.jvmClassesStream().toList()) {
+        for (ClassPathNode node : ws.jvmClassesStream(false).toList()) {
             JvmClassInfo cls = (JvmClassInfo) node.getValue();
             if (!classNeedle.isEmpty() && !RouteSupport.external(cls.getName()).startsWith(classNeedle)) continue;
 
