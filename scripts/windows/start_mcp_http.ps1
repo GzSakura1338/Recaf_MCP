@@ -24,7 +24,7 @@ param(
     [string]$RecafHost = $(if ($env:RECAF_HOST) { $env:RECAF_HOST } else { '127.0.0.1' }),
     [int]$RecafPort = $(if ($env:RECAF_PORT) { [int]$env:RECAF_PORT } else { 8750 }),
     [switch]$NoAutoStart,
-    [int]$IdleStop = $(if ($env:RECAF_IDLE_STOP) { [int]$env:RECAF_IDLE_STOP } else { 600 }),
+    [int]$IdleStop = $(if ($env:RECAF_IDLE_STOP) { [int]$env:RECAF_IDLE_STOP } else { 300 }),
     [ValidateSet('', 'all', 'owned', 'off')]
     [string]$Single = '',
     [switch]$Headless,
@@ -97,7 +97,13 @@ function Start-Server {
     if ($jar) { $arguments += @('--recaf-jar', $jar) }
     $plugins = Resolve-PluginDir $RecafPluginsDir
     if ($plugins) { $arguments += @('--recaf-plugins-dir', $plugins) }
-    if ($RecafDataDir) { $arguments += @('--recaf-data-dir', $RecafDataDir) }
+    # Headless Recaf gets its own data directory: Recaf loads the plugin installed in its
+    # default one first and ignores -r, so a stale install would win over build\libs.
+    # GUI windows keep the user's directory.
+    if (-not $RecafDataDir) {
+        $RecafDataDir = if ($env:RECAF_DATA_DIR) { $env:RECAF_DATA_DIR } else { Join-Path $RunDir 'recaf-data-mcp' }
+    }
+    $arguments += @('--recaf-data-dir', $RecafDataDir)
     if ($JavaArgs) { $arguments += "--java-args=$JavaArgs" }
 
     # The server records the headless Recaf it starts here, so 'stop' can take them down

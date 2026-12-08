@@ -11,7 +11,8 @@ memory, only the plugin's HTTP API. Counterpart of scripts/linux/start_recaf_hea
   .\start_recaf_headless.ps1 stop
 
 Environment: RECAF_JAR, RECAF_PLUGIN_DIR, RECAF_DATA_DIR, RECAF_JAVA, RECAF_JVM_ARGS,
-RECAF_MCP_PORT (first plugin port, default 8750).
+RECAF_MCP_PORT (first plugin port, default 8750), RECAF_LEAN_JVM=0 (drop the low-memory
+JVM defaults that come before RECAF_JVM_ARGS).
 
 The log goes to logs\recaf-headless.log; the pid to .run\recaf-headless.pid.
 #>
@@ -69,9 +70,13 @@ function Start-Recaf {
     }
 
     $arguments = @()
+    $arguments += @(Get-LeanJvmArgs $javaExe)
     if ($JvmArgs) { $arguments += ($JvmArgs -split '\s+' | Where-Object { $_ }) }
     $arguments += @('-jar', $recafJar, '--headless', '--idle', '-r', $plugins)
-    if ($DataDir) { $arguments += @('-d', $DataDir) }
+    # Its own data directory by default: Recaf loads the plugin installed in the user's one
+    # first and ignores -r, so a stale install would win over the plugin directory.
+    if (-not $DataDir) { $DataDir = Join-Path $RunDir 'recaf-data-headless' }
+    $arguments += @('-d', $DataDir)
     if ($InputJar) { $arguments += @('-i', (Resolve-Path -LiteralPath $InputJar).Path) }
 
     # The plugin binds the first free port from RECAF_MCP_PORT, so a GUI Recaf the

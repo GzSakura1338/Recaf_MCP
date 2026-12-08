@@ -19,6 +19,34 @@ $McpLog = Join-Path $LogDir 'mcp-http.log'
 $OwnedStateFile = Join-Path $RunDir 'recaf-mcp-owned.json'
 New-Item -ItemType Directory -Force -Path $RunDir, $LogDir | Out-Null
 
+$LeanJvm = $env:RECAF_LEAN_JVM -notin @('0', 'false', 'no', 'off')
+
+function Get-JavaMajor([string]$Java) {
+    $text = ''
+    $release = Join-Path (Split-Path (Split-Path $Java -Parent) -Parent) 'release'
+    if (Test-Path -LiteralPath $release) {
+        $text = Get-Content -LiteralPath $release -Raw
+    } else {
+        # cmd merges stderr, which PowerShell 5.1 would otherwise turn into an error.
+        $text = (& cmd.exe /c "`"$Java`" -version 2>&1") -join "`n"
+    }
+    if ($text -match 'version\s*=?\s*"(\d+)(?:\.(\d+))?') {
+        if ($Matches[1] -eq '1') { return [int]$Matches[2] }
+        return [int]$Matches[1]
+    }
+    return 0
+}
+
+# The low-memory JVM defaults the MCP server gives the Recaf it starts (LEAN_JAVA_ARGS in
+# mcp-server/src/server/windows.py). User flags follow them, so a later one wins.
+function Get-LeanJvmArgs([string]$Java) {
+    if (-not $LeanJvm) { return @() }
+    $flags = @('-XX:GCTimeRatio=4', '-XX:MinHeapFreeRatio=10', '-XX:MaxHeapFreeRatio=20')
+    # Recaf runs on Java 22+, but only 25+ accepts compact headers without unlocking them.
+    if ((Get-JavaMajor $Java) -ge 25) { $flags += '-XX:+UseCompactObjectHeaders' }
+    return $flags + '-XX:+UseStringDeduplication'
+}
+
 function Write-Step([string]$Message) {
     Write-Host ('[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $Message)
 }

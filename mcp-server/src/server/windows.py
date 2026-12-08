@@ -60,13 +60,33 @@ launch_jar: Optional[str] = None
 # How a brand-new Recaf process is started. Everything here can be set from the
 # command line (see recaf_mcp_server.py) or from the environment, which is what
 # the Linux headless launcher and systemd units use.
-#   headless: None = auto (headless on Linux when there is no DISPLAY), True/False = force
+#   headless: None = auto (auto-start is headless; open_recaf_window is headless on
+#   Linux without DISPLAY), True/False = force
 headless: Optional[bool] = None
 plugin_dir: Optional[str] = None
 data_dir: Optional[str] = None
 java_binary: Optional[str] = None
 extra_java_args: List[str] = []
 launch_log: Optional[str] = None
+# JVM options every Recaf started here gets before --java-args (measured with
+# scripts/bench_recaf_memory.py): G1 collects more often instead of growing the heap
+# during a burst; after a collection the heap keeps at most 20% free and hands the
+# rest back to the OS (the plugin runs one GC 30 s after the last request); compact
+# headers and string deduplication shrink what stays. An option the user passes
+# replaces ours (the two ratios as a pair).
+lean_jvm: bool = True
+LEAN_JAVA_ARGS = [
+    "-XX:GCTimeRatio=4",
+    "-XX:MinHeapFreeRatio=10",
+    "-XX:MaxHeapFreeRatio=20",
+    "-XX:+UseCompactObjectHeaders",
+    "-XX:+UseStringDeduplication",
+]
+# Recaf needs Java 22+, but compact headers are a product flag only from 25 on: an
+# older JVM refuses to start with it.
+_LEAN_MIN_JAVA = {"UseCompactObjectHeaders": 25}
+_HEAP_RATIOS = {"MinHeapFreeRatio", "MaxHeapFreeRatio"}
+_java_majors: Dict[Tuple[str, float], int] = {}
 # Start a headless Recaf automatically when a tool call finds no window at all.
 # This is what lets an MCP host (DSH, Claude Code, ...) bring the whole chain up
 # on its own: the host spawns this server, the server spawns Recaf.
@@ -150,10 +170,10 @@ def configure_launch(recaf_jar: Optional[str] = None, headless_mode: Optional[bo
                      java: Optional[str] = None, java_args: Optional[List[str]] = None,
                      log: Optional[str] = None, auto: Optional[bool] = None,
                      auto_wait: Optional[int] = None, idle_stop: Optional[int] = None,
-                     single: Any = None) -> None:
+                     single: Any = None, lean: Optional[bool] = None) -> None:
     """Configure how open_recaf_window (and auto-start) launches a Recaf process."""
     global launch_jar, headless, plugin_dir, data_dir, java_binary, extra_java_args, launch_log
-    global auto_start, auto_start_wait, idle_stop_seconds, single_recaf
+    global auto_start, auto_start_wait, idle_stop_seconds, single_recaf, lean_jvm
     if recaf_jar is not None:
         launch_jar = recaf_jar
     if headless_mode is not None:
@@ -176,6 +196,8 @@ def configure_launch(recaf_jar: Optional[str] = None, headless_mode: Optional[bo
         idle_stop_seconds = max(0.0, float(idle_stop))
     if single is not None:
         single_recaf = _single_scope_value(single)
+    if lean is not None:
+        lean_jvm = lean
 
 
 def _single_scope_value(value: Any) -> str:
@@ -209,12 +231,15 @@ def single_mode() -> bool:
     return bool(single_scope())
 
 
-def _headless_requested(implicit: bool = False) -> bool:
+def _headless_requested(implicit: bool = False, requested: Optional[bool] = None) -> bool:
     """True when a new Recaf should start with --headless --idle (no display needed).
 
-    `implicit` marks a launch nobody asked for (auto-start): it runs headless unless
-    --gui forces a window, so a tool call never pops a window up on someone's desktop.
+    `requested` is the caller's own choice and wins. `implicit` marks a launch nobody
+    asked for (auto-start): it runs headless unless --gui forces a window, so a tool
+    call never pops a window up on someone's desktop.
     """
+    if requested is not None:
+        return requested
     if headless is not None:
         return headless
     if implicit:
@@ -844,11 +869,57 @@ def _command_line_of(pid: int) -> Optional[List[str]]:
     return _proc_command_line(pid) or _ps_command_line(pid)
 
 
+def _xx_name(arg: str) -> Optional[str]:
+    if not arg.startswith("-XX:"):
+        return None
+    return arg[4:].lstrip("+-").split("=", 1)[0]
+
+
+def java_major(java: str) -> int:
+    """Feature version of a java executable, 0 when it cannot be told."""
+    try:
+        key = (java, os.path.getmtime(java))
+    except OSError:
+        key = (java, 0.0)
+    if key not in _java_majors:
+        _java_majors[key] = _read_java_major(java)
+    return _java_majors[key]
+
+
+def _read_java_major(java: str) -> int:
+    try:
+        text = (Path(java).resolve().parent.parent / "release").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        # A launcher stub (Windows javapath, /usr/bin/java alternatives) has no release file.
+        try:
+            out = subprocess.run([java, "-version"], capture_output=True, timeout=30, check=False)
+            text = (out.stderr + out.stdout).decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            return 0
+    match = re.search(r'version\s*=?\s*"(\d+)(?:\.(\d+))?', text, re.IGNORECASE)
+    if not match:
+        return 0
+    major = int(match.group(1))
+    return int(match.group(2) or 0) if major == 1 else major
+
+
+def java_args(major: int = 0) -> List[str]:
+    """The JVM options a new Recaf gets: the lean defaults the user did not override, then theirs."""
+    if not lean_jvm:
+        return list(extra_java_args)
+    theirs = {_xx_name(arg) for arg in extra_java_args} - {None}
+    dropped = set(theirs)
+    if theirs & _HEAP_RATIOS:
+        dropped |= _HEAP_RATIOS
+    dropped |= {name for name, needs in _LEAN_MIN_JAVA.items() if major < needs}
+    return [arg for arg in LEAN_JAVA_ARGS if _xx_name(arg) not in dropped] + list(extra_java_args)
+
+
 def _jar_command(jar: str) -> List[str]:
     java = _java_executable()
     if java is None:
         raise WindowError("java was not found; set JAVA_HOME or put java on PATH")
-    return [java, *extra_java_args, "-jar", jar]
+    return [java, *java_args(java_major(java) if lean_jvm else 0), "-jar", jar]
 
 
 def _headless_command(jar: str) -> List[str]:
@@ -865,9 +936,46 @@ def _headless_command(jar: str) -> List[str]:
     command += ["--headless", "--idle"]
     if plugin_dir:
         command += ["-r", plugin_dir]
+        if not data_dir:
+            _warn_if_shadowed(Path(plugin_dir))
     if data_dir:
         command += ["-d", data_dir]
     return command
+
+
+def _recaf_home() -> Optional[Path]:
+    """Recaf's default data directory (Windows and Linux; None where unknown)."""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        return Path(appdata) / "Recaf" if appdata else None
+    if sys.platform.startswith("linux"):
+        return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "Recaf"
+    return None
+
+
+_shadow_warned: set = set()
+
+
+def _warn_if_shadowed(plugins: Path) -> None:
+    """Recaf loads its data directory's plugins first and refuses a second copy from -r,
+    so a stale installed plugin silently wins over the one this server points at."""
+    home = _recaf_home()
+    if home is None:
+        return
+    try:
+        ours = sorted(plugins.glob("recaf-mcp-plugin*.jar"))
+        installed = sorted((home / "plugins").glob("recaf-mcp-plugin*.jar"))
+        if not ours or not installed:
+            return
+        stale = [p for p in installed if p.read_bytes() != ours[0].read_bytes()]
+    except OSError:
+        return
+    for path in stale:
+        if str(path) not in _shadow_warned:
+            _shadow_warned.add(str(path))
+            _log(f"{path} differs from {ours[0]}: Recaf loads the installed copy first and ignores "
+                 f"-r, so headless Recaf started here runs the installed plugin; reinstall it "
+                 f"(scripts/*/install) or give headless Recaf its own --recaf-data-dir")
 
 
 def _window_command(jar: str, headless_mode: Optional[bool] = None) -> List[str]:
@@ -906,8 +1014,9 @@ def _jar_has_gui_natives(jar: str) -> bool:
         return True
 
 
-def _launch_command(found: List[Dict[str, Any]], implicit: bool = False) -> List[str]:
-    want_headless = _headless_requested(implicit)
+def _launch_command(found: List[Dict[str, Any]], implicit: bool = False,
+                    requested: Optional[bool] = None) -> List[str]:
+    want_headless = _headless_requested(implicit, requested)
     if launch_jar:
         if not want_headless and not _jar_has_gui_natives(launch_jar):
             raise WindowError(f"{launch_jar} has no {platform_tag()} JavaFX natives (it is a Recaf build "
@@ -986,11 +1095,12 @@ def _detached_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
-async def launch(wait_seconds: int = 60, implicit: bool = False) -> Dict[str, Any]:
+async def launch(wait_seconds: int = 60, implicit: bool = False,
+                 headless_mode: Optional[bool] = None) -> Dict[str, Any]:
     found = await _windows(refresh=True)
     before = {w["instance_id"] for w in found}
     _check_single(found)
-    command = await asyncio.to_thread(_launch_command, list(found), implicit)
+    command = await asyncio.to_thread(_launch_command, list(found), implicit, headless_mode)
     stdout = subprocess.DEVNULL
     stderr = subprocess.DEVNULL
     log_handle = None

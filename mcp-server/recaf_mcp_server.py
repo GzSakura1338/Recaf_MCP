@@ -26,7 +26,7 @@ See docs/linux-headless.md.
 
 An MCP host can also let this server start Recaf itself: with --auto-start-recaf
 (or RECAF_AUTO_START=1) the first tool call that finds no window launches one
-("--headless --idle" when there is no display) and then runs. That is how DSH
+("--headless --idle" unless --gui is given) and then runs. That is how DSH
 brings the whole chain up from a single stdio MCP entry.
 
 With --recaf-idle-stop N (or RECAF_IDLE_STOP=N) those processes are stopped again
@@ -47,7 +47,7 @@ import shlex
 import signal
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Optional
 from fastmcp import FastMCP
 from pydantic import Field
 from src.banner import recaf_mcp_server_banner
@@ -66,7 +66,9 @@ INSTRUCTIONS = (
     "it has no editor UI, so fetch_current_class and get_selected_text answer with "
     "ui_available=false; pass class names explicitly to the other tools there. "
     "When the server runs with an idle timeout, headless Recaf processes it started are stopped "
-    "again after that many idle seconds; the next tool call starts a fresh one."
+    "again after that many idle seconds; the next tool call starts a fresh one. "
+    "To keep memory low, open extra windows with open_recaf_window(headless=true) unless the "
+    "user wants to look at them."
 )
 
 mcp = FastMCP("Recaf MCP Plugin Reverse Engineering Server", instructions=INSTRUCTIONS)
@@ -150,19 +152,24 @@ async def switch_recaf_window(window: str) -> dict:
 
 
 @mcp.tool()
-async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60) -> dict:
+async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60,
+                            headless: Optional[bool] = None) -> dict:
     """
     Start a new Recaf window (a separate Recaf process) and optionally open a jar in it.
 
     Returns the new window as '<number>:<jar name>'; pass that as `window` to the other tools.
     The default window is not changed. Waits up to `wait_seconds` for Recaf to finish loading.
 
+    headless=true starts Recaf without a UI: it needs far less memory and is stopped again when
+    idle, so prefer it whenever nobody has to look at the window. headless=false opens a visible
+    window (not recycled while idle). Omitted: the server's --headless/--gui setting decides.
+
     On Linux the server runs in single-Recaf mode by default: with a window already running
     this returns an error instead of spawning a second instance. On Windows it starts at most
     one window of its own (windows opened by hand do not count); load further jars into that
     window with open_workspace. Start the server with --multi-recaf to allow several.
     """
-    return await tools.workspace_tools.open_recaf_window(jar_path, wait_seconds)
+    return await tools.workspace_tools.open_recaf_window(jar_path, wait_seconds, headless)
 
 
 # =============================================================================
@@ -912,8 +919,9 @@ def main():
     parser.add_argument(
         "--headless",
         help="Start Recaf with its native headless mode ('--headless --idle': no display needed) "
-             "when open_recaf_window has to launch a new process. Default: auto — headless on "
-             "Linux when DISPLAY is unset, otherwise a normal GUI start.",
+             "when open_recaf_window has to launch a new process. Default: auto — auto-start is "
+             "always headless; open_recaf_window is headless on Linux when DISPLAY is unset, "
+             "otherwise a GUI start (its headless argument overrides both).",
         dest="headless",
         action="store_true",
         default=None,
@@ -947,9 +955,18 @@ def main():
     parser.add_argument(
         "--java-args",
         help="Extra JVM arguments for new Recaf processes, e.g. '-Xmx4g -Dfile.encoding=UTF-8'. "
-             "Default: $RECAF_JAVA_ARGS.",
+             "Default: $RECAF_JAVA_ARGS. They come after the lean defaults and replace any of "
+             "them with the same name.",
         default=None,
         type=str,
+    )
+    parser.add_argument(
+        "--no-lean-jvm",
+        help="Do not add the low-memory JVM defaults (free heap returned to the OS after a GC, compact "
+             "object headers, string deduplication) to new Recaf processes. Also RECAF_LEAN_JVM=0.",
+        dest="lean_jvm",
+        action="store_false",
+        default=None,
     )
     parser.add_argument(
         "--recaf-launch-log",
@@ -1044,6 +1061,8 @@ def main():
         auto=auto_start,
         auto_wait=auto_wait,
         idle_stop=idle_stop,
+        lean=args.lean_jvm if args.lean_jvm is not None
+        else os.environ.get("RECAF_LEAN_JVM", "1").strip().lower() not in {"0", "false", "no", "off"},
     )
 
     if args.host not in ("127.0.0.1", "localhost", "::1"):

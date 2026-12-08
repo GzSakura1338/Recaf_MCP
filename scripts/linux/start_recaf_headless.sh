@@ -11,7 +11,8 @@
 #   ./start_recaf_headless.sh stop
 #
 # Environment: RECAF_JAR, RECAF_PLUGIN_DIR, RECAF_DATA_DIR, RECAF_JAVA,
-#              RECAF_JVM_ARGS, RECAF_MCP_PORT (plugin base port, default 8750).
+#              RECAF_JVM_ARGS, RECAF_MCP_PORT (plugin base port, default 8750),
+#              RECAF_LEAN_JVM=0 (drop the low-memory JVM defaults).
 
 set -euo pipefail
 # shellcheck source=scripts/linux/_common.sh
@@ -127,6 +128,21 @@ This host is meant to run a single Recaf; stop it first:
   export RECAF_MCP_PORT="$port"
 
   local -a command=("$java")
+  # The low-memory defaults the MCP server uses too (LEAN_JAVA_ARGS in
+  # mcp-server/src/server/windows.py); --jvm-args come after them, so a later flag wins.
+  case "${RECAF_LEAN_JVM:-1}" in
+    0|false|no|off) ;;
+    *)
+      command+=(-XX:GCTimeRatio=4 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20)
+      # Recaf runs on Java 22+, but only 25+ accepts compact headers without unlocking them.
+      local major
+      major=$("$java" -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -n1)
+      if [[ "${major:-0}" =~ ^[0-9]+$ ]] && (( major >= 25 )); then
+        command+=(-XX:+UseCompactObjectHeaders)
+      fi
+      command+=(-XX:+UseStringDeduplication)
+      ;;
+  esac
   if [[ -n "$jvm_args" ]]; then
     # shellcheck disable=SC2206  # intentionally word-split: this is a JVM flag list
     command+=($jvm_args)

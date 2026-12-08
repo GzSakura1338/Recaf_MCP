@@ -7,18 +7,22 @@ classpath), and the currently focused class/selection in the UI.
 """
 
 import os
+from typing import Optional
 
 from src.server import windows
 from src.server.config import get_from_recaf, post_to_recaf
 
 
-async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60) -> dict:
+async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60,
+                            headless: Optional[bool] = None) -> dict:
     """
     Start another Recaf process and wait until its plugin answers.
 
     The new window gets the next window number. If `jar_path` is given it is
     opened in the new window as soon as it is up. The default window chosen
-    with switch_recaf_window is left unchanged.
+    with switch_recaf_window is left unchanged. `headless` True starts Recaf
+    without a UI (far less memory, stopped again when idle), False a visible
+    window; None follows the server's --headless/--gui setting.
 
     In single-Recaf mode this fails when a window is already running (Linux) or
     when this server already started one (Windows); reuse that window, or start
@@ -30,7 +34,7 @@ async def open_recaf_window(jar_path: str = "", wait_seconds: int = 60) -> dict:
         return {"error": f"path not found: {jar_path}"}
 
     try:
-        window = await windows.launch(max(1, min(wait_seconds, 300)))
+        window = await windows.launch(max(1, min(wait_seconds, 300)), headless_mode=headless)
     except windows.WindowError as e:
         return e.payload()
 
